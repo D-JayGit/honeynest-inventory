@@ -2,8 +2,9 @@ package com.example.data
 
 import java.util.Locale
 object SkuGenerator {
-    private val twoCharacterCode = Regex("^[A-Z0-9]{2}$")
-    private val sizeCodePattern = Regex("^[A-Z0-9]{1,4}$")
+    private val componentCodePattern = Regex("^[A-Z0-9]{1,4}$")
+    private val sizeCodePattern = Regex("^[A-Z0-9]{1,10}$")
+    private val serialCodePattern = Regex("^[A-Z0-9]{1,12}$")
 
     fun normalizeCode(value: String): String =
         value.trim().uppercase(Locale.ROOT)
@@ -13,15 +14,21 @@ object SkuGenerator {
         colorCode: String,
         sizeCode: String
     ): Boolean =
-        twoCharacterCode.matches(normalizeCode(productCode)) &&
-                twoCharacterCode.matches(normalizeCode(colorCode)) &&
+        componentCodePattern.matches(normalizeCode(productCode)) &&
+                componentCodePattern.matches(normalizeCode(colorCode)) &&
                 sizeCodePattern.matches(normalizeCode(sizeCode))
 
-    fun preview(productCode: String, colorCode: String, sizeCode: String): String {
+    fun normalizeSerial(value: String): String = normalizeCode(value)
+
+    fun isValidOptionalSerial(value: String): Boolean =
+        value.isBlank() || serialCodePattern.matches(normalizeSerial(value))
+
+    fun preview(productCode: String, colorCode: String, sizeCode: String, serial: String = ""): String {
         val product = normalizeCode(productCode).ifBlank { "??" }
         val color = normalizeCode(colorCode).ifBlank { "??" }
         val size = normalizeCode(sizeCode).ifBlank { "?" }
-        return "HN-$product-$color-$size-#####"
+        val serialSuffix = normalizeSerial(serial).ifBlank { "#####" }
+        return "HN-$product-$color-$size-$serialSuffix"
     }
 
     fun create(
@@ -34,6 +41,12 @@ object SkuGenerator {
         require(itemId > 0)
 
         val sequence = itemId.toString().padStart(5, '0')
-        return "HN-${normalizeCode(productCode)}-${normalizeCode(colorCode)}-${normalizeCode(sizeCode)}-$sequence"
+        return createWithSerial(productCode, colorCode, sizeCode, sequence)
+    }
+
+    fun createWithSerial(productCode: String, colorCode: String, sizeCode: String, serial: String): String {
+        require(isValidComponents(productCode, colorCode, sizeCode))
+        require(serialCodePattern.matches(normalizeSerial(serial)))
+        return "HN-${normalizeCode(productCode)}-${normalizeCode(colorCode)}-${normalizeCode(sizeCode)}-${normalizeSerial(serial)}"
     }
 }

@@ -15,7 +15,7 @@ object ProductSizeCatalog {
         ProductSizeOption("1824M", "18-24 Months"),
         ProductSizeOption("12Y", "1 - 2 Years"),
         ProductSizeOption("23Y", "2 - 3 Years"),
-        ProductSizeOption("NA", "No size")
+        ProductSizeOption("NA", "Not applicable")
     )
 
     private val byCode = options.associateBy { it.code }
@@ -51,6 +51,6 @@ object ProductSizeCatalog {
             "23", "23Y", "23YEAR", "23YEARS" -> "23Y"
             else -> compact
         }
-        return code.takeIf { it.matches(Regex("^[A-Z0-9]{1,4}$")) }
+        return code.takeIf { it.matches(Regex("^[A-Z0-9]{1,10}$")) }
     }
 }
