@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,6 +69,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.*
+import com.example.data.api.BackendConnectionState
+import com.example.data.api.BackendAuthState
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -85,16 +88,79 @@ data class DayStockSummary(
     val stockOut: Int
 )
 
+@Composable
+private fun BackendSignInScreen(
+    authState: BackendAuthState,
+    onSignIn: (String, String) -> Unit
+) {
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    val signingIn = authState == BackendAuthState.SigningIn
+    val error = (authState as? BackendAuthState.SignInFailed)?.message
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+        Card(modifier = Modifier.fillMaxWidth().padding(24.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Inventory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+                Text("Sign in to StockSync", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("Connect to your Honeynest inventory server.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("Username") },
+                    singleLine = true,
+                    enabled = !signingIn,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    enabled = !signingIn,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (error != null) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Button(
+                    onClick = { onSignIn(username, password) },
+                    enabled = !signingIn && username.isNotBlank() && password.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (signingIn) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(if (signingIn) "Connecting…" else "Sign in")
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InventoryApp(viewModel: InventoryViewModel) {
+    val backendAuthState by viewModel.backendAuthState.collectAsStateWithLifecycle()
+    if (backendAuthState != BackendAuthState.SignedIn) {
+        BackendSignInScreen(backendAuthState, viewModel::signIn)
+        return
+    }
     val items by viewModel.allItems.collectAsStateWithLifecycle()
     val transactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val lowStockList by viewModel.lowStockItems.collectAsStateWithLifecycle()
     val billingSessions by viewModel.openBillingSessions.collectAsStateWithLifecycle()
     val completedBillingSessions by viewModel.completedBillingSessions.collectAsStateWithLifecycle()
     val activeBillingSessionId by viewModel.activeBillingSessionId.collectAsStateWithLifecycle()
+    val purchaseOrders by viewModel.purchaseOrders.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val backendConnectionState by viewModel.backendConnectionState.collectAsStateWithLifecycle()
     val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
     val activeRecItems by viewModel.activeReconciliationItems.collectAsStateWithLifecycle()
     val billScanState by viewModel.billScanState.collectAsStateWithLifecycle()
@@ -105,8 +171,12 @@ fun InventoryApp(viewModel: InventoryViewModel) {
     // Dialog handles
     var showAddItemDialog by remember { mutableStateOf(false) }
     var editItemTarget by remember { mutableStateOf<InventoryItem?>(null) }
-    var triggerQuickScanDialog by remember { mutableStateOf(false) }
     var simulatedBarcodeToInput by remember { mutableStateOf("") }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
+    var clearAllConfirmationText by remember { mutableStateOf("") }
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var clearHistoryConfirmationText by remember { mutableStateOf("") }
+    var showTopBarMenu by remember { mutableStateOf(false) }
 
     // Scaffold for Main Layout
     Scaffold(
@@ -146,18 +216,6 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                     }
                 },
                 actions = {
-                    // Quick Action: Scan Indicator Badge
-                    IconButton(
-                        onClick = { triggerQuickScanDialog = true },
-                        modifier = Modifier.testTag("action_scanner_launcher")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = "Simulate Scan",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    
                     IconButton(
                         onClick = { currentTab = "notifications" },
                         modifier = Modifier.testTag("action_alerts")
@@ -167,6 +225,58 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                             if (alertCount > 0) Badge { Text(alertCount.toString()) }
                         }) {
                             Icon(Icons.Default.Notifications, contentDescription = "Alerts")
+                        }
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showTopBarMenu = true },
+                            modifier = Modifier.testTag("action_more_options")
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = showTopBarMenu,
+                            onDismissRequest = { showTopBarMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Create Purchase Order") },
+                                leadingIcon = { Icon(Icons.Default.ShoppingCart, contentDescription = null) },
+                                onClick = {
+                                    showTopBarMenu = false
+                                    currentTab = "purchase_order"
+                                },
+                                modifier = Modifier.testTag("menu_create_purchase_order")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear Inventory") },
+                                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showTopBarMenu = false
+                                    clearAllConfirmationText = ""
+                                    showClearAllConfirm = true
+                                },
+                                modifier = Modifier.testTag("menu_clear_all_inventory")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear Purchase History") },
+                                leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showTopBarMenu = false
+                                    clearHistoryConfirmationText = ""
+                                    showClearHistoryConfirm = true
+                                },
+                                modifier = Modifier.testTag("menu_clear_purchase_history")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sign out") },
+                                leadingIcon = { Icon(Icons.Default.Logout, contentDescription = null) },
+                                onClick = {
+                                    showTopBarMenu = false
+                                    viewModel.signOut()
+                                },
+                                modifier = Modifier.testTag("menu_sign_out")
+                            )
                         }
                     }
                 },
@@ -200,13 +310,6 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                     icon = { Icon(Icons.Default.Discount, contentDescription = "Sales") },
                     label = { Text("Sales", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                     modifier = Modifier.testTag("tab_sales")
-                )
-                NavigationBarItem(
-                    selected = currentTab == "scanner",
-                    onClick = { currentTab = "scanner" },
-                    icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan") },
-                    label = { Text("Scanner", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                    modifier = Modifier.testTag("tab_scanner")
                 )
                 NavigationBarItem(
                     selected = currentTab == "reconciliation",
@@ -274,6 +377,8 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                     lowStockList = lowStockList,
                     transactions = transactions,
                     completedSales = completedBillingSessions,
+                    backendConnectionState = backendConnectionState,
+                    onCheckBackendConnection = viewModel::refreshBackendConnection,
                     onEditItem = {
                         editItemTarget = it
                         showAddItemDialog = true
@@ -300,7 +405,6 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                         showAddItemDialog = true
                     },
                     onDelete = { viewModel.deleteItem(it) },
-                    onDeleteAll = { viewModel.deleteAllItems() },
                     onQuickStockChange = { item, delta ->
                         viewModel.handleBarcodeScanned(
                             barcode = item.barcode,
@@ -335,16 +439,15 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                     }
                 )
                 "history" -> PurchaseHistoryTab(completedSales = completedBillingSessions)
-                "scanner" -> ScanTerminalTab(
-                    viewModel = viewModel,
+                "purchase_order" -> PurchaseOrderPage(
                     items = items,
-                    activeBarcodeNotFound = viewModel.scannedBarcodeNotFound.collectAsStateWithLifecycle().value,
-                    quickScannedItem = viewModel.recentScannedItem.collectAsStateWithLifecycle().value,
-                    onAddNewProductFromScan = { barcode ->
-                        val dummyNewItem = InventoryItem(barcode = barcode, name = "", currentQuantity = 1, productCode = "")
-                        editItemTarget = dummyNewItem
-                        showAddItemDialog = true
-                    }
+                    savedOrders = purchaseOrders,
+                    onBack = { currentTab = "ledger" },
+                    onRefreshOrders = { viewModel.refreshPurchaseOrders() },
+                    onCreateOrder = viewModel::createPurchaseOrder,
+                    onUpdateOrder = viewModel::updatePurchaseOrder,
+                    onReceiveOrder = viewModel::receivePurchaseOrder,
+                    onDeleteOrder = viewModel::deletePurchaseOrder
                 )
                 "reconciliation" -> ReconciliationTab(
                     viewModel = viewModel,
@@ -358,6 +461,93 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                     notifications = notifications,
                     onDismiss = { viewModel.dismissNotification(it) },
                     onClearAll = { viewModel.clearAllNotifications() }
+                )
+            }
+
+            if (showClearAllConfirm) {
+                AlertDialog(
+                    onDismissRequest = {
+                        showClearAllConfirm = false
+                        clearAllConfirmationText = ""
+                    },
+                    title = { Text("Clear all inventory?") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("This permanently removes all ${items.size} inventory products from the shared backend.")
+                            Text("Type CONFIRM to continue.", style = MaterialTheme.typography.bodyMedium)
+                            OutlinedTextField(
+                                value = clearAllConfirmationText,
+                                onValueChange = { clearAllConfirmationText = it },
+                                singleLine = true,
+                                label = { Text("Confirmation") },
+                                modifier = Modifier.fillMaxWidth().testTag("clear_all_confirmation_input")
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = clearAllConfirmationText.trim().equals("CONFIRM", ignoreCase = true),
+                            onClick = {
+                                viewModel.deleteAllItems()
+                                showClearAllConfirm = false
+                                clearAllConfirmationText = ""
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("confirm_clear_all_inventory")
+                        ) { Text("Clear All") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            showClearAllConfirm = false
+                            clearAllConfirmationText = ""
+                        }) { Text("Cancel") }
+                    }
+                )
+            }
+
+            if (showClearHistoryConfirm) {
+                AlertDialog(
+                    onDismissRequest = {
+                        showClearHistoryConfirm = false
+                        clearHistoryConfirmationText = ""
+                    },
+                    title = { Text("Clear purchase history?") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("This permanently deletes completed bills from the backend and removes them from sales history and analytics. Inventory quantities will not change.")
+                            Text("Type CONFIRM to continue.", style = MaterialTheme.typography.bodyMedium)
+                            OutlinedTextField(
+                                value = clearHistoryConfirmationText,
+                                onValueChange = { clearHistoryConfirmationText = it },
+                                singleLine = true,
+                                label = { Text("Confirmation") },
+                                modifier = Modifier.fillMaxWidth().testTag("clear_history_confirmation_input")
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = clearHistoryConfirmationText.trim().equals("CONFIRM", ignoreCase = true),
+                            onClick = {
+                                viewModel.clearPurchaseHistory { error ->
+                                    if (error == null) {
+                                        showClearHistoryConfirm = false
+                                        clearHistoryConfirmationText = ""
+                                    } else {
+                                        viewModel.triggerNotification("Could not clear purchase history: $error", "ERROR")
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("confirm_clear_purchase_history")
+                        ) { Text("Clear History") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            showClearHistoryConfirm = false
+                            clearHistoryConfirmationText = ""
+                        }) { Text("Cancel") }
+                    }
                 )
             }
 
@@ -439,18 +629,6 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                 }
             }
 
-            // Quick Scan Simulator HUD Dialog (Super helpful UI feature to key in barcodes directly)
-            if (triggerQuickScanDialog) {
-                QuickScanBarcodeDialog(
-                    onDismiss = { triggerQuickScanDialog = false },
-                    onConfirmScan = { barcode, type, qty ->
-                        viewModel.handleBarcodeScanned(barcode, type, qty)
-                        triggerQuickScanDialog = false
-                    },
-                    availableItems = items
-                )
-            }
-
             // Add/Edit Product Item Dialog
             if (showAddItemDialog) {
                 val apiState = viewModel.apiLookupState.collectAsStateWithLifecycle().value
@@ -461,10 +639,11 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                         viewModel.clearScannedState()
                     },
                     lookupState = apiState,
-                    onSave = { barcode, productCode, colorCode, colorName, sizeCode, name, desc, cat, qty, threshold, buyPrice, priceList, discPct ->
+                    onSave = { barcode, serialCode, productCode, colorCode, colorName, sizeCode, name, desc, cat, qty, threshold, buyPrice, priceList, discPct ->
                         viewModel.addOrUpdateItem(
                             id = editItemTarget?.id ?: 0,
                             barcode = barcode,
+							serialCode = serialCode,
 							productCode = productCode,
                             colorCode = colorCode,
                             colorName = colorName,
@@ -537,6 +716,8 @@ fun DashboardTab(
     lowStockList: List<InventoryItem>,
     transactions: List<StockTransaction>,
     completedSales: List<BillingSessionWithItems>,
+    backendConnectionState: BackendConnectionState,
+    onCheckBackendConnection: () -> Unit,
     onEditItem: (InventoryItem) -> Unit,
     onTriggerNotification: (String, String) -> Unit,
     onDelete: (InventoryItem) -> Unit,
@@ -640,6 +821,10 @@ fun DashboardTab(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
+            BackendConnectionCard(backendConnectionState, onCheckBackendConnection)
+        }
+
+        item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Sales analytics", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
@@ -709,15 +894,15 @@ fun DashboardTab(
             }
         }
 
-        // 1. Bento Cell: Scan Barcode (Rapid Actions)
+        // 1. Bento Cell: Start billing (Rapid Actions)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onNavigateToTab("scanner") }
-                    .testTag("bento_scan_barcode"),
+                    .clickable { onNavigateToTab("sales") }
+                    .testTag("bento_start_billing"),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Row(
@@ -737,13 +922,13 @@ fun DashboardTab(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Scan Barcode SKU",
+                            text = "Start a Sale",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Text(
-                            text = "Launch live scan terminal to process flow",
+                            text = "Scan products and complete a customer bill",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
                         )
@@ -755,8 +940,8 @@ fun DashboardTab(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = "Scan Barcode SKU",
+                            imageVector = Icons.Default.ReceiptLong,
+                            contentDescription = "Start a sale",
                             tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(32.dp)
                         )
@@ -1203,6 +1388,30 @@ fun DashboardTab(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackendConnectionCard(
+    state: BackendConnectionState,
+    onRetry: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val statusText = when (state) {
+                BackendConnectionState.Checking -> "Checking backend connection…"
+                is BackendConnectionState.Connected -> "Backend connected · ${state.productCount} products"
+                BackendConnectionState.Unavailable -> "Backend unavailable · local data remains available"
+            }
+            Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            if (state != BackendConnectionState.Checking) {
+                TextButton(onClick = onRetry) { Text("Retry") }
             }
         }
     }
@@ -1729,415 +1938,6 @@ fun CameraPreview(
 }
 
 // ---------------- SCAN TERMINAL TAB ----------------
-
-@Composable
-fun ScanTerminalTab(
-    viewModel: InventoryViewModel,
-    items: List<InventoryItem>,
-    activeBarcodeNotFound: String?,
-    quickScannedItem: InventoryItem?,
-    onAddNewProductFromScan: (String) -> Unit
-) {
-    var simulatedBarcode by remember { mutableStateOf("") }
-    var scanMode by remember { mutableStateOf("SCAN_IN") } // "SCAN_IN" or "SCAN_OUT"
-    var scanQty by remember { mutableStateOf("1") }
-    var isCameraScanning by remember { mutableStateOf(true) }
-
-    val context = LocalContext.current
-    var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        hasCameraPermission = isGranted
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp)
-            .testTag("scanner_terminal_root"),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // Mode Selector Outlined
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceLevel3()),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "System Scan Mode",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Button(
-                        onClick = { scanMode = "SCAN_IN" },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (scanMode == "SCAN_IN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (scanMode == "SCAN_IN") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f).testTag("mode_scan_in")
-                    ) {
-                        Icon(Icons.Default.TrendingUp, contentDescription = "Stock In")
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Stock (In)")
-                    }
-
-                    Button(
-                        onClick = { scanMode = "SCAN_OUT" },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (scanMode == "SCAN_OUT") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (scanMode == "SCAN_OUT") Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f).testTag("mode_scan_out")
-                    ) {
-                        Icon(Icons.Default.TrendingDown, contentDescription = "Stock Out")
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Deduct (Sale)")
-                    }
-                }
-            }
-        }
-
-        // Animated High-Fidelity Laser Box
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
-            if (hasCameraPermission) {
-                CameraPreview(
-                    isScanning = isCameraScanning,
-                    onBarcodeScanned = { barcode ->
-                        if (isCameraScanning) {
-                            isCameraScanning = false
-                            simulatedBarcode = barcode
-                            val qty = scanQty.toIntOrNull() ?: 1
-                            viewModel.handleBarcodeScanned(barcode, scanMode, qty)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CameraAlt,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.6f),
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Camera Live Scanner Ready",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Enable camera permission to initialize the live visual scanner.",
-                        color = Color.White.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
-                    )
-                    Button(
-                        onClick = {
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                    ) {
-                        Text("Enable Live Scanner", color = Color.White)
-                    }
-                }
-            }
-
-            // Scanner target outline
-            Box(
-                modifier = Modifier
-                    .size(240.dp)
-                    .border(
-                        BorderStroke(2.dp, Color.White.copy(alpha = 0.5f)),
-                        RoundedCornerShape(8.dp)
-                    )
-            ) {
-                // Diagonal brackets logic or general crosshair
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp)
-                ) {
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.width(30.dp).align(Alignment.TopStart))
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.height(30.dp).align(Alignment.TopStart))
-                    
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.width(30.dp).align(Alignment.TopEnd))
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.height(30.dp).align(Alignment.TopEnd))
-
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.width(30.dp).align(Alignment.BottomStart))
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.height(30.dp).align(Alignment.BottomStart))
-
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.width(30.dp).align(Alignment.BottomEnd))
-                    Divider(color = MaterialTheme.colorScheme.primary, thickness = 2.dp, modifier = Modifier.height(30.dp).align(Alignment.BottomEnd))
-                }
-            }
-
-            // Pulsing Laser animation
-            val transition = rememberInfiniteTransition(label = "Laser scanner Line loop")
-            val laserOffsetMultiplier by transition.animateFloat(
-                initialValue = 0.1f,
-                targetValue = 0.9f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1800, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "Laser line alignment"
-            )
-
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val yCoord = size.height * laserOffsetMultiplier
-                drawLine(
-                    color = Color.Red,
-                    start = Offset(20.dp.toPx(), yCoord),
-                    end = Offset(size.width - 20.dp.toPx(), yCoord),
-                    strokeWidth = 3.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 5f))
-                )
-            }
-
-            // Laser ambient glow
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .align(Alignment.Center)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Red.copy(alpha = 0.0f),
-                                Color.Red.copy(alpha = 0.12f),
-                                Color.Red.copy(alpha = 0.0f)
-                            )
-                        )
-                    )
-            )
-
-            // Scanned Overlay / Alert prompt inside viewfinder
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp)
-                    .align(Alignment.BottomCenter),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (quickScannedItem != null) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xBB1B5E20)),
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    ) {
-                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "Scanned", tint = Color.Green)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                "Scanned: ${quickScannedItem.name} (${quickScannedItem.currentQuantity} in stock)",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                if (!isCameraScanning) {
-                    Button(
-                        onClick = { isCameraScanning = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Scan next item", fontSize = 12.sp)
-                    }
-                }
-
-                if (activeBarcodeNotFound != null) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xBBD32F2F)),
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Barcode Not Found: $activeBarcodeNotFound", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Button(
-                                onClick = { 
-                                    onAddNewProductFromScan(activeBarcodeNotFound)
-                                    viewModel.clearScannedState()
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Text("Register SKU", fontSize = 11.sp, color = Color.White)
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = if (isCameraScanning) "Point the camera at a barcode" else "Scan paused to prevent duplicate stock changes",
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.drawBehind {
-                        // Ambient tracking text outline
-                    }
-                )
-            }
-        }
-
-        // Manual fallback for devices where camera scanning is not practical.
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "Manual Barcode Entry",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "Choose a saved product or enter a barcode manually:",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-
-                // Grid list of registered mock products for quick scan click
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScrollPadding(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items.forEach { item ->
-                        Box(
-                            modifier = Modifier
-                                .border(
-                                    1.dp, 
-                                    MaterialTheme.colorScheme.outlineVariant, 
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    isCameraScanning = false
-                                    simulatedBarcode = item.barcode
-                                    val qty = scanQty.toIntOrNull() ?: 1
-                                    viewModel.handleBarcodeScanned(item.barcode, scanMode, qty)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Column {
-                                Text(item.name, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
-                                Text("BC: ${item.barcode}", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.secondary)
-                            }
-                        }
-                    }
-
-                    // Unknown test barcode
-                    Box(
-                        modifier = Modifier
-                            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                            .clickable {
-                                isCameraScanning = false
-                                val randomMockBc = "07" + (100000000..999999999).random().toString()
-                                simulatedBarcode = randomMockBc
-                                val qty = scanQty.toIntOrNull() ?: 1
-                                viewModel.handleBarcodeScanned(randomMockBc, scanMode, qty)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Column {
-                            Text("Scan Unregistered Product", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                            Text("Generates random barcode", fontSize = 9.sp, color = MaterialTheme.colorScheme.error.copy(alpha = 0.8f))
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Manual manual barcode entry text field
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = simulatedBarcode,
-                        onValueChange = { simulatedBarcode = it },
-                        label = { Text("Manual Barcode Input") },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("test_barcode_input"),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = scanQty,
-                        onValueChange = { scanQty = it },
-                        label = { Text("Qty") },
-                        modifier = Modifier
-                            .width(62.dp)
-                            .testTag("test_barcode_qty"),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
-                    )
-
-                    Button(
-                        onClick = {
-                            if (simulatedBarcode.isNotEmpty()) {
-                                isCameraScanning = false
-                                val qty = scanQty.toIntOrNull() ?: 1
-                                viewModel.handleBarcodeScanned(simulatedBarcode, scanMode, qty)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("Trigger")
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ---------------- VERIFY INVOICE / RECONCILIATION TAB ----------------
 
 @Composable
 fun ReconciliationTab(
@@ -2763,6 +2563,7 @@ fun AddEditProductDialog(
     lookupState: ApiLookupState = ApiLookupState.Idle,
     onSave: (
         barcode: String,
+		serialCode: String,
 		productCode: String,
         colorCode: String,
         colorName: String,
@@ -2781,6 +2582,7 @@ fun AddEditProductDialog(
     // Reset or update state when initialItem changes (crucial for prefill to reflect instantly in the state!)
     var name by remember(initialItem) { mutableStateOf(initialItem?.name ?: "") }
     var barcode by remember(initialItem) { mutableStateOf(initialItem?.barcode ?: "") }
+    var serialCode by remember(initialItem) { mutableStateOf("") }
     var productCode by remember(initialItem) { mutableStateOf(if (initialItem == null) "" else initialItem.productCode) }
     var colorCode by remember(initialItem) { mutableStateOf(initialItem?.colorCode ?: "NA") }
     var colorName by remember(initialItem) { mutableStateOf(initialItem?.colorName ?: "") }
@@ -2953,8 +2755,8 @@ fun AddEditProductDialog(
 
                 OutlinedTextField(
 				value = productCode,
-                            onValueChange = { productCode = it.filter { char -> char.isLetterOrDigit() }.take(2).uppercase(Locale.ROOT) },
-                            label = { Text("Product code") },
+                            onValueChange = { productCode = it.filter { char -> char.isLetterOrDigit() }.take(4).uppercase(Locale.ROOT) },
+                            label = { Text("Product code (1–4 characters)") },
                             placeholder = { Text("MJ") },
                             modifier = Modifier.weight(1f).testTag("input_product_code"),
                             singleLine = true
@@ -3041,16 +2843,25 @@ fun AddEditProductDialog(
                             )
                             OutlinedTextField(
                                 value = colorCode,
-                                onValueChange = { colorCode = it.filter { char -> char.isLetterOrDigit() }.take(2).uppercase(Locale.ROOT) },
-                                label = { Text("2-character code") },
+                                onValueChange = { colorCode = it.filter { char -> char.isLetterOrDigit() }.take(4).uppercase(Locale.ROOT) },
+                                label = { Text("Color code (1–4 characters)") },
                                 placeholder = { Text("LV") },
                                 modifier = Modifier.weight(1f).testTag("input_custom_color_code"),
                                 singleLine = true
                             )
                         }
                     }
+                    OutlinedTextField(
+                        value = serialCode,
+                        onValueChange = { serialCode = SkuGenerator.normalizeSerial(it.filter(Char::isLetterOrDigit).take(12)) },
+                        label = { Text("Custom alphanumeric serial (optional)") },
+                        placeholder = { Text("A001") },
+                        supportingText = { Text("Leave blank to generate the serial automatically.") },
+                        modifier = Modifier.fillMaxWidth().testTag("input_custom_sku_serial"),
+                        singleLine = true
+                    )
                     Text(
-                        text = "SKU after save: ${SkuGenerator.preview(productCode, colorCode, sizeCode)}",
+                        text = "SKU after save: ${SkuGenerator.preview(productCode, colorCode, sizeCode, serialCode)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.primary
@@ -3183,10 +2994,11 @@ fun AddEditProductDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-					 enabled = name.isNotBlank() && SkuGenerator.isValidComponents(productCode, colorCode, sizeCode) && (!customColor || colorName.isNotBlank()),
+					 enabled = name.isNotBlank() && SkuGenerator.isValidComponents(productCode, colorCode, sizeCode) && SkuGenerator.isValidOptionalSerial(serialCode) && (!customColor || colorName.isNotBlank()),
                         onClick = {
 						onSave(
 								barcode,
+								serialCode,
                                 productCode,
                                 colorCode,
                                 colorName,
@@ -3207,114 +3019,6 @@ fun AddEditProductDialog(
                         modifier = Modifier.testTag("save_item_button")
                     ) {
                         Text("Save Product SKU")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun QuickScanBarcodeDialog(
-    onDismiss: () -> Unit,
-    onConfirmScan: (barcode: String, scanType: String, qty: Int) -> Unit,
-    availableItems: List<InventoryItem>
-) {
-    var rawInputBc by remember { mutableStateOf("") }
-    var scanType by remember { mutableStateOf("SCAN_IN") }
-    var qtyStr by remember { mutableStateOf("1") }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(20.dp)
-                    .verticalScrollPadding(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text("Select & Trigger Scan Simulator", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { scanType = "SCAN_IN" },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (scanType == "SCAN_IN") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (scanType == "SCAN_IN") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Scan In")
-                    }
-
-                    Button(
-                        onClick = { scanType = "SCAN_OUT" },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (scanType == "SCAN_OUT") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (scanType == "SCAN_OUT") Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Scan Out")
-                    }
-                }
-
-                // Autoselect suggestions of database products
-                Text("Choose from live products in stock:", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScrollPadding(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    availableItems.take(5).forEach { item ->
-                        Box(
-                            modifier = Modifier
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-                                .clickable { rawInputBc = item.barcode }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(item.name, fontSize = 11.sp)
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = rawInputBc,
-                    onValueChange = { rawInputBc = it },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    label = { Text("Enoted Barcode") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = qtyStr,
-                    onValueChange = { qtyStr = it },
-                    label = { Text("Adjust Quantity") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    Button(
-                        onClick = {
-                            if (rawInputBc.isNotEmpty()) {
-                                onConfirmScan(rawInputBc, scanType, qtyStr.toIntOrNull() ?: 1)
-                            }
-                        }
-                    ) {
-                        Text("Submit Sim Scan")
                     }
                 }
             }
@@ -3425,7 +3129,6 @@ fun LedgerTab(
     items: List<InventoryItem>,
     onEditItem: (InventoryItem) -> Unit,
     onDelete: (InventoryItem) -> Unit,
-    onDeleteAll: () -> Unit,
     onQuickStockChange: (InventoryItem, Int) -> Unit,
     onAddProductClick: () -> Unit,
     onPreviewProductCsv: (String, (ProductSheetPreview) -> Unit) -> Unit,
@@ -3433,7 +3136,6 @@ fun LedgerTab(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
-    var showDeleteAllConfirm by remember { mutableStateOf(false) }
     var showBulkSkuLabels by remember { mutableStateOf(false) }
 
     val filteredItems = remember(items, searchQuery, selectedCategory) {
@@ -3458,30 +3160,6 @@ fun LedgerTab(
             .sorted()
     }
 
-    if (showDeleteAllConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteAllConfirm = false },
-            title = { Text("Delete All Inventory Items?") },
-            text = { Text("Are you absolutely sure you want to delete all products from your inventory ledger? This permanent wipe cannot be undone.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteAll()
-                        showDeleteAllConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Yes, Delete All", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteAllConfirm = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
     if (showBulkSkuLabels) {
         BulkSkuBarcodeLabelDialog(
             items = items,
@@ -3504,7 +3182,7 @@ fun LedgerTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Size options: New Born; 0-3 Months; 3-6 Months; 6-9 Months; 9-12 Months; 12-18 Months; 18-24 Months; 1 - 2 Years; 2 - 3 Years.",
+                    "Size options: New Born; 0-3 Months; 3-6 Months; 6-9 Months; 9-12 Months; 12-18 Months; 18-24 Months; 1 - 2 Years; 2 - 3 Years; Not applicable for products without age-based sizing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3553,31 +3231,13 @@ fun LedgerTab(
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Button(
+                        onClick = onAddProductClick,
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { showDeleteAllConfirm = true },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear All", style = MaterialTheme.typography.labelMedium)
-                        }
-
-                        Button(
-                            onClick = onAddProductClick,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Item", style = MaterialTheme.typography.labelMedium)
-                        }
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Item", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

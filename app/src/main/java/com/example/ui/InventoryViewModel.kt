@@ -17,6 +17,12 @@ import com.example.data.api.GenerationConfig
 import com.example.data.api.InlineData
 import com.example.data.api.Part
 import com.example.data.api.RetrofitClient
+import com.example.data.api.BackendConnectionState
+import com.example.data.api.InventoryBackendRepository
+import com.example.data.api.BackendAuthState
+import com.example.data.api.BackendCredentialStore
+import com.example.data.api.InventoryBackendClient
+import com.example.data.api.BackendPurchaseOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -31,6 +37,16 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val db = AppDatabase.getDatabase(application)
     private val repository = InventoryRepository(db.inventoryDao())
+    private val credentialStore = BackendCredentialStore(application)
+    private val backendRepository: InventoryBackendRepository
+
+    private val _backendAuthState = MutableStateFlow<BackendAuthState>(
+        if (credentialStore.hasCredentials()) BackendAuthState.SignedIn else BackendAuthState.SignedOut
+    )
+    val backendAuthState: StateFlow<BackendAuthState> = _backendAuthState.asStateFlow()
+
+    private val _backendConnectionState = MutableStateFlow<BackendConnectionState>(BackendConnectionState.Checking)
+    val backendConnectionState: StateFlow<BackendConnectionState> = _backendConnectionState.asStateFlow()
 
     // UI state
     val allItems: StateFlow<List<InventoryItem>> = repository.allItems.stateIn(
@@ -69,6 +85,9 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _activeBillingSessionId = MutableStateFlow<Long?>(null)
     val activeBillingSessionId: StateFlow<Long?> = _activeBillingSessionId.asStateFlow()
+
+    private val _purchaseOrders = MutableStateFlow<List<BackendPurchaseOrder>>(emptyList())
+    val purchaseOrders: StateFlow<List<BackendPurchaseOrder>> = _purchaseOrders.asStateFlow()
 
     // Low stock flow
     val lowStockItems: StateFlow<List<InventoryItem>> = allItems.map { items ->
@@ -115,8 +134,168 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     val scannedProductPreFill: StateFlow<ExternalProductInfo?> = _scannedProductPreFill.asStateFlow()
 
     init {
-        // Seed initial data if empty to make it look professional on first launch
-        seedInitialData()
+        InventoryBackendClient.initialize(application, credentialStore)
+        backendRepository = InventoryBackendRepository()
+        if (_backendAuthState.value == BackendAuthState.SignedIn) refreshBackendConnection()
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                if (_backendAuthState.value != BackendAuthState.SignedIn) continue
+                try {
+                    val count = syncBackendCache()
+                    _backendConnectionState.value = BackendConnectionState.Connected(count)
+                } catch (error: Exception) {
+                    Log.w("InventoryVM", "Backend refresh failed: ${error.message}")
+                    handleAuthFailure(error)
+                    _backendConnectionState.value = BackendConnectionState.Unavailable
+                }
+            }
+        }
+    }
+
+    fun refreshBackendConnection() {
+        if (_backendAuthState.value != BackendAuthState.SignedIn) {
+            _backendConnectionState.value = BackendConnectionState.Unavailable
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _backendConnectionState.value = BackendConnectionState.Checking
+            _backendConnectionState.value = try {
+                val count = syncBackendCache()
+                BackendConnectionState.Connected(count)
+            } catch (error: Exception) {
+                Log.w("InventoryVM", "Backend connection unavailable: ${error.message}")
+                handleAuthFailure(error)
+                BackendConnectionState.Unavailable
+            }
+        }
+    }
+
+    fun signIn(username: String, password: String) {
+        if (username.isBlank() || password.isBlank()) {
+            _backendAuthState.value = BackendAuthState.SignInFailed("Enter your username and password.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _backendAuthState.value = BackendAuthState.SigningIn
+            try {
+                credentialStore.save(username.trim(), password)
+                backendRepository.checkConnection()
+                _backendAuthState.value = BackendAuthState.SignedIn
+                _backendConnectionState.value = BackendConnectionState.Checking
+                val count = syncBackendCache()
+                _backendConnectionState.value = BackendConnectionState.Connected(count)
+            } catch (error: Exception) {
+                credentialStore.clear()
+                _backendAuthState.value = BackendAuthState.SignInFailed(
+                    if (error is retrofit2.HttpException && error.code() == 401) "Username or password is incorrect."
+                    else "Could not connect to the server. Check the server address and try again."
+                )
+                _backendConnectionState.value = BackendConnectionState.Unavailable
+            }
+        }
+    }
+
+    fun signOut() {
+        credentialStore.clear()
+        _backendAuthState.value = BackendAuthState.SignedOut
+        _backendConnectionState.value = BackendConnectionState.Unavailable
+    }
+
+    private fun handleAuthFailure(error: Exception) {
+        if (error is retrofit2.HttpException && error.code() == 401) signOut()
+    }
+
+    /** Pull the server's shared state into Room. Room is only a presentation/offline cache. */
+    private suspend fun syncBackendCache(): Int {
+        val preferences = getApplication<Application>().getSharedPreferences("backend_migration", android.content.Context.MODE_PRIVATE)
+        var serverProducts = backendRepository.products()
+        if (!preferences.getBoolean("product_bootstrap_complete", false)) {
+            if (serverProducts.isEmpty()) {
+                val legacyProducts = db.inventoryDao().getAllInventoryItemsSync()
+                legacyProducts.forEach { item ->
+                    val stableSku = item.sku ?: SkuGenerator.create(item.productCode, item.colorCode, item.sizeCode, item.id)
+                    try {
+                        backendRepository.product(stableSku)
+                    } catch (error: Exception) {
+                        if (error is retrofit2.HttpException && error.code() == 404) {
+                            backendRepository.createProduct(item.toBackendRequest(stableSku))
+                        } else throw error
+                    }
+                }
+                serverProducts = backendRepository.products()
+            }
+            preferences.edit().putBoolean("product_bootstrap_complete", true).apply()
+        }
+        val products = serverProducts.map { it.toInventoryItem() }
+        db.inventoryDao().replaceInventoryCache(products)
+        val serverTransactions = backendRepository.stockTransactions().map { transaction ->
+            StockTransaction(
+                id = transaction.id, itemId = transaction.itemId, barcode = transaction.barcode,
+                itemName = transaction.itemName, changeQuantity = transaction.changeQuantity,
+                transactionType = transaction.transactionType, timestamp = parseBackendTimestamp(transaction.timestamp),
+                note = transaction.note
+            )
+        }
+        val legacyTransactions = repository.allTransactions.firstOrNull().orEmpty()
+            .filter { it.id < 0 || !preferences.getBoolean("transaction_history_migration_complete", false) }
+            .map { tx -> if (tx.id < 0) tx else tx.copy(id = -tx.id) }
+        db.inventoryDao().replaceTransactionCache(serverTransactions + legacyTransactions)
+        preferences.edit().putBoolean("transaction_history_migration_complete", true).apply()
+        val sessions = backendRepository.openBills() + backendRepository.completedBills()
+        val legacyCompleted = db.inventoryDao().observeCompletedBillingSessions().firstOrNull().orEmpty()
+            .filter { it.session.id < 0 || !preferences.getBoolean("billing_history_migration_complete", false) }
+            .map { old ->
+                val legacyId = if (old.session.id < 0) old.session.id else -old.session.id
+                old.copy(session = old.session.copy(id = legacyId), items = old.items.map { it.copy(sessionId = legacyId) })
+            }
+        val cachedSessions = sessions.map { it.toBillingSession() } + legacyCompleted.map { it.session }
+        val cachedLines = sessions.flatMap { bill -> bill.items.map { line -> line.toBillingItem(bill.id) } } +
+            legacyCompleted.flatMap { it.items }
+        db.inventoryDao().replaceBillingCache(cachedSessions, cachedLines)
+        preferences.edit().putBoolean("billing_history_migration_complete", true).apply()
+        return products.size
+    }
+
+    private fun com.example.data.api.BackendProduct.toInventoryItem() = InventoryItem(
+        id = id, barcode = barcode, name = name, description = description, category = category,
+        currentQuantity = currentQuantity, threshold = threshold, purchasePrice = purchasePrice,
+        sellingPrice = sellingPrice, listPrice = listPrice, discountPercentage = discountPercentage,
+        updatedAt = updatedAt?.let(::parseBackendTimestamp) ?: System.currentTimeMillis(),
+        productCode = productCode, colorCode = colorCode, colorName = colorName, sizeCode = sizeCode, sku = sku
+    )
+
+    private fun com.example.data.api.BackendBillingSession.toBillingSession() = BillingSession(
+        id = id, customerName = customerName,
+        createdAt = parseBackendTimestamp(createdAt),
+        updatedAt = parseBackendTimestamp(updatedAt),
+        status = status, discountType = discountType,
+        discountValue = discountValue,
+        discountPercentage = if (discountType == "PERCENTAGE") discountValue else 0.0
+    )
+
+    private fun com.example.data.api.BackendBillingLine.toBillingItem(sessionId: Long) = BillingSessionItem(
+        sessionId = sessionId, itemId = itemId, productName = productName, barcode = barcode, sku = sku,
+        unitPrice = unitPrice, unitCost = unitCost, quantity = quantity
+    )
+
+    private fun InventoryItem.toBackendRequest(bootstrapSku: String? = null) = com.example.data.api.ProductWriteRequest(
+        barcode = barcode.ifBlank { sku ?: bootstrapSku ?: "HN-AUTO-${UUID.randomUUID()}" }, name = name, description = description, category = category,
+        currentQuantity = currentQuantity, threshold = threshold, purchasePrice = purchasePrice,
+        sellingPrice = sellingPrice, listPrice = listPrice, discountPercentage = discountPercentage,
+        productCode = productCode, colorCode = colorCode, colorName = colorName, sizeCode = sizeCode, sku = sku ?: bootstrapSku
+    )
+
+    private fun parseBackendTimestamp(value: String): Long {
+        return try {
+        val match = Regex("^(.*T\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?(Z|[+-]\\d{2}:?\\d{2})$").matchEntire(value)
+            ?: throw IllegalArgumentException("Invalid backend timestamp")
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX", Locale.US)
+        val date = dateFormat.parse(match.groupValues[1] + match.groupValues[3])
+            ?: throw IllegalArgumentException("Invalid backend timestamp")
+        val fractionMillis = match.groupValues[2].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+        date.time + fractionMillis
+    } catch (_: Exception) { System.currentTimeMillis() }
     }
 
     private fun seedInitialData() {
@@ -236,6 +415,7 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     fun addOrUpdateItem(
         id: Long = 0,
         barcode: String,
+        serialCode: String,
         productCode: String,
         colorCode: String,
         colorName: String,
@@ -252,6 +432,7 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val normalizedBarcode = barcode.trim()
+            val normalizedSerial = SkuGenerator.normalizeSerial(serialCode)
             val normalizedProductCode = SkuGenerator.normalizeCode(productCode)
             val normalizedColorCode = SkuGenerator.normalizeCode(colorCode)
             val normalizedSizeCode = SkuGenerator.normalizeCode(sizeCode)
@@ -261,7 +442,11 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
             if (!SkuGenerator.isValidComponents(normalizedProductCode, normalizedColorCode, normalizedSizeCode)) {
-                triggerNotification("Use a 2-character product code, a 2-character color code, and a 1–4 character size code. Use NA when color or size does not apply.", "ERROR")
+                triggerNotification("Use a 1–4 character product and color code, plus a valid size code. Use NA when color or size does not apply.", "ERROR")
+                return@launch
+            }
+            if (!SkuGenerator.isValidOptionalSerial(normalizedSerial)) {
+                triggerNotification("Custom serials must contain 1–12 letters or numbers.", "ERROR")
                 return@launch
             }
             if (!ProductColorCatalog.isKnownCode(normalizedColorCode) && colorName.isBlank()) {
@@ -326,30 +511,25 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                     purchasePrice = purchasePrice,
                     listPrice = listPrice,
                     sellingPrice = sellingPrice,
-                    discountPercentage = discountPercentage
+                    discountPercentage = discountPercentage,
+                    sku = normalizedSerial.takeIf { it.isNotBlank() }?.let {
+                        SkuGenerator.createWithSerial(normalizedProductCode, normalizedColorCode, normalizedSizeCode, it)
+                    }
                 )
             }
 
-            // Calculate change quantity for transaction log
-            val change = if (existingItem != null) {
-                quantity - existingItem.currentQuantity
-            } else {
-                quantity
+            try {
+                if (existingItem == null) {
+                    backendRepository.createProduct(itemToSave.toBackendRequest())
+                } else {
+                    backendRepository.updateProduct(existingItem.id, itemToSave.toBackendRequest())
+                }
+                db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() })
+                // Quantity changes are logged by the backend as stock transactions.
+            } catch (error: Exception) {
+                triggerNotification("Could not save product to the backend. ${error.message ?: "Check the server connection."}", "ERROR")
+                return@launch
             }
-
-            repository.saveItemWithTransaction(
-                itemToSave,
-                transaction = if (change != 0) {
-                    StockTransaction(
-                        itemId = 0,
-                        barcode = normalizedBarcode,
-                        itemName = name,
-                        changeQuantity = change,
-                        transactionType = if (change > 0) "MANUAL_ADD" else "MANUAL_SUB",
-                        note = "Updated count manually (New total: $quantity)"
-                    )
-                } else null
-            )
 
             triggerNotification("Saved item: $name", "SUCCESS")
             checkLowStockAlerts()
@@ -380,22 +560,13 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                         errors += "${product.name}: barcode is already in inventory."
                         return@forEachIndexed
                     }
-                    val initialStockTransaction = if (product.currentQuantity > 0) {
-                        StockTransaction(
-                            itemId = 0,
-                            barcode = product.barcode,
-                            itemName = product.name,
-                            changeQuantity = product.currentQuantity,
-                            transactionType = "MANUAL_ADD",
-                            note = "Imported from Google Sheets product template"
-                        )
-                    } else null
-                    repository.saveItemWithTransaction(product, initialStockTransaction)
+                    backendRepository.createProduct(product.toBackendRequest())
                     importedCount++
                 } catch (_: Exception) {
                     errors += "Row ${index + 2}: ${product.name} could not be saved. Check for duplicate barcodes or SKUs."
                 }
             }
+            if (importedCount > 0) runCatching { db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() }) }
             if (importedCount > 0) {
                 withContext(Dispatchers.Main) {
                     triggerNotification("Imported $importedCount products from the sheet.", "SUCCESS")
@@ -410,16 +581,100 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteItem(item: InventoryItem) {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteItem(item)
-            triggerNotification("Deleted item: ${item.name}", "INFO")
-            checkLowStockAlerts()
+            runCatching {
+                backendRepository.deleteProduct(item.id)
+                db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() })
+                triggerNotification("Deleted item: ${item.name}", "INFO")
+                checkLowStockAlerts()
+            }.onFailure { triggerNotification("Could not delete product: ${it.message}", "ERROR") }
         }
     }
 
     fun deleteAllItems() {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteAllItems()
-            triggerNotification("Successfully deleted all inventory products", "WARNING")
+            try {
+                backendRepository.products().forEach { backendRepository.deleteProduct(it.id) }
+                db.inventoryDao().replaceInventoryCache(emptyList())
+                triggerNotification("Successfully deleted all inventory products", "WARNING")
+            } catch (error: Exception) {
+                triggerNotification("Could not clear backend inventory: ${error.message}", "ERROR")
+            }
+        }
+    }
+
+    fun refreshPurchaseOrders(onComplete: ((String?) -> Unit)? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                _purchaseOrders.value = backendRepository.purchaseOrders()
+                withContext(Dispatchers.Main) { onComplete?.invoke(null) }
+            } catch (error: Exception) {
+                val message = error.message ?: "Could not load purchase orders."
+                withContext(Dispatchers.Main) { onComplete?.invoke(message) }
+            }
+        }
+    }
+
+    fun createPurchaseOrder(supplier: String, lines: List<com.example.data.api.PurchaseOrderLineRequest>, onComplete: (BackendPurchaseOrder?, String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val order = backendRepository.createPurchaseOrder(supplier, lines)
+                _purchaseOrders.value = backendRepository.purchaseOrders()
+                withContext(Dispatchers.Main) { onComplete(order, null) }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) { onComplete(null, error.message ?: "Could not save purchase order.") }
+            }
+        }
+    }
+
+    fun updatePurchaseOrder(id: Long, supplier: String, lines: List<com.example.data.api.PurchaseOrderLineRequest>, onComplete: (BackendPurchaseOrder?, String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val order = backendRepository.updatePurchaseOrder(id, supplier, lines)
+                _purchaseOrders.value = backendRepository.purchaseOrders()
+                withContext(Dispatchers.Main) { onComplete(order, null) }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) { onComplete(null, error.message ?: "Could not update purchase order.") }
+            }
+        }
+    }
+
+    fun receivePurchaseOrder(id: Long, onComplete: (BackendPurchaseOrder?, String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val order = backendRepository.receivePurchaseOrder(id)
+                _purchaseOrders.value = _purchaseOrders.value.map { if (it.id == order.id) order else it }
+                var refreshWarning: String? = null
+                runCatching { _purchaseOrders.value = backendRepository.purchaseOrders() }
+                    .onFailure { refreshWarning = " Order was received, but the order list could not refresh." }
+                runCatching { db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() }) }
+                    .onFailure { refreshWarning = " Order was received, but inventory could not refresh locally." }
+                withContext(Dispatchers.Main) {
+                    triggerNotification("Purchase order ${order.orderNumber} received into inventory.", "SUCCESS")
+                    checkLowStockAlerts()
+                    onComplete(order, refreshWarning)
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    onComplete(null, error.message ?: "Could not receive purchase order.")
+                }
+            }
+        }
+    }
+
+    fun deletePurchaseOrder(id: Long, onComplete: (String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                backendRepository.deletePurchaseOrder(id)
+                _purchaseOrders.value = _purchaseOrders.value.filterNot { it.id == id }
+                runCatching { backendRepository.purchaseOrders() }
+                    .onSuccess { _purchaseOrders.value = it }
+                    .exceptionOrNull()
+                withContext(Dispatchers.Main) {
+                    onComplete(null)
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) { onComplete(error.message ?: "Could not delete purchase order.") }
+            }
         }
     }
 
@@ -436,12 +691,20 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
             val requestedChange = if (scanType == "SCAN_IN") customQty else -customQty
-            val stockChange = repository.applyBarcodeStockChange(
-                barcode = normalizedBarcode,
-                requestedChange = requestedChange,
-                transactionType = scanType,
-                note = "Scanned $scanType of barcode $normalizedBarcode"
-            )
+            val stockChange = try {
+                val item = backendRepository.product(normalizedBarcode)
+                val updated = backendRepository.adjustStock(item.id, com.example.data.api.StockChangeRequest(
+                    requestedChange, scanType, "Scanned $scanType of barcode $normalizedBarcode"
+                ))
+                db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() })
+                updated.toInventoryItem() to requestedChange
+            } catch (error: Exception) {
+                if (error is retrofit2.HttpException && error.code() == 404) null
+                else {
+                    triggerNotification("Could not reach backend inventory: ${error.message ?: "Check the server connection."}", "ERROR")
+                    return@launch
+                }
+            }
             if (stockChange != null) {
                 // Determine quantity direction
                 val updatedItem = stockChange.first
@@ -576,17 +839,13 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                 sellingPrice = finalPrice,
                 updatedAt = System.currentTimeMillis()
             )
-            repository.saveItemWithTransaction(updatedItem,
-                StockTransaction(
-                    itemId = item.id,
-                    barcode = item.barcode,
-                    itemName = item.name,
-                    changeQuantity = 0,
-                    transactionType = "MANUAL_ADD",
-                    note = "Price revised: Base $${String.format(Locale.getDefault(), "%.2f", basePrice)}, Disc ${discount}%, Final Selling $${String.format(Locale.getDefault(), "%.2f", finalPrice)}"
-                )
-            )
-            
+            try {
+                backendRepository.updateProduct(item.id, updatedItem.toBackendRequest())
+                db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() })
+            } catch (error: Exception) {
+                triggerNotification("Could not update pricing on backend: ${error.message}", "ERROR")
+                return@launch
+            }
             triggerNotification("Updated pricing for ${item.name}: $${String.format(Locale.getDefault(), "%.2f", finalPrice)}", "SUCCESS")
         }
     }
@@ -594,11 +853,13 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     fun createBillingSession(customerName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val normalizedName = customerName.trim().ifBlank { "Walk-in customer" }
-            val now = System.currentTimeMillis()
-            val sessionId = db.inventoryDao().insertBillingSession(
-                BillingSession(customerName = normalizedName, createdAt = now, updatedAt = now)
-            )
-            withContext(Dispatchers.Main) { _activeBillingSessionId.value = sessionId }
+            try {
+                val session = backendRepository.createBill(normalizedName)
+                syncBackendCache()
+                withContext(Dispatchers.Main) { _activeBillingSessionId.value = session.id }
+            } catch (error: Exception) {
+                triggerNotification("Could not create bill on backend: ${error.message}", "ERROR")
+            }
         }
     }
 
@@ -613,7 +874,12 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
         onComplete: (String?) -> Unit
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val error = db.inventoryDao().addItemToBillingSession(sessionId, itemId, quantity)
+            val error = try {
+                val item = repository.getItemById(itemId) ?: error("Product is no longer in inventory")
+                backendRepository.addLine(sessionId, item.barcode.ifBlank { item.sku.orEmpty() }, quantity)
+                syncBackendCache()
+                null
+            } catch (e: Exception) { e.message ?: "Could not add product to backend bill." }
             withContext(Dispatchers.Main) { onComplete(error) }
         }
     }
@@ -625,33 +891,65 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
         onComplete: (String?) -> Unit
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val error = db.inventoryDao().setBillingSessionItemQuantity(sessionId, itemId, quantity)
+            val error = try {
+                backendRepository.setQuantity(sessionId, itemId, quantity)
+                syncBackendCache()
+                null
+            } catch (e: Exception) { e.message ?: "Could not update backend bill." }
             withContext(Dispatchers.Main) { onComplete(error) }
         }
     }
 
     fun setBillingSessionDiscount(sessionId: Long, discountType: String, discountValue: Double, onComplete: (String?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val error = db.inventoryDao().setBillingSessionDiscount(sessionId, discountType, discountValue)
+            val error = try {
+                backendRepository.setDiscount(sessionId, discountType, discountValue)
+                syncBackendCache()
+                null
+            } catch (e: Exception) { e.message ?: "Could not apply discount on backend." }
             withContext(Dispatchers.Main) { onComplete(error) }
         }
     }
 
     fun discardBillingSession(sessionId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            db.inventoryDao().deleteOpenBillingSession(sessionId)
-            if (_activeBillingSessionId.value == sessionId) {
-                withContext(Dispatchers.Main) { _activeBillingSessionId.value = null }
+            try {
+                backendRepository.discardBill(sessionId)
+                syncBackendCache()
+                if (_activeBillingSessionId.value == sessionId) {
+                    withContext(Dispatchers.Main) { _activeBillingSessionId.value = null }
+                }
+            } catch (e: Exception) {
+                triggerNotification("Could not discard backend bill: ${e.message}", "ERROR")
             }
         }
     }
 
     fun completeBillingSession(sessionId: Long, onComplete: (String?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val error = db.inventoryDao().completeBillingSession(sessionId)
+            val error = try {
+                backendRepository.completeBill(sessionId)
+                syncBackendCache()
+                null
+            } catch (e: Exception) { e.message ?: "Could not complete bill on backend." }
             if (error == null) {
                 triggerNotification("Purchase completed. Inventory has been updated.", "SUCCESS")
                 checkLowStockAlerts()
+            }
+            withContext(Dispatchers.Main) { onComplete(error) }
+        }
+    }
+
+    fun clearPurchaseHistory(onComplete: (String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val error = try {
+                backendRepository.clearCompletedBills()
+                db.inventoryDao().deleteCompletedBillingSessions()
+                syncBackendCache()
+                triggerNotification("Purchase history cleared. Inventory stock was not changed.", "SUCCESS")
+                null
+            } catch (e: Exception) {
+                e.message ?: "Could not clear purchase history from the backend."
             }
             withContext(Dispatchers.Main) { onComplete(error) }
         }

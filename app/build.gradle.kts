@@ -6,6 +6,13 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
+val debugBackendBaseUrl = providers.gradleProperty("backendBaseUrl")
+  .orElse("http://10.0.2.2:8080/")
+  .get()
+val releaseBackendBaseUrl = providers.gradleProperty("backendReleaseBaseUrl")
+  .orElse("https://example.invalid/")
+  .get()
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -38,12 +45,14 @@ android {
 
   buildTypes {
     release {
+      buildConfigField("String", "BACKEND_BASE_URL", "\"$releaseBackendBaseUrl\"")
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+     buildConfigField("String", "BACKEND_BASE_URL", "\"$debugBackendBaseUrl\"")
      // signingConfig = signingConfigs.getByName("debugConfig")
     }
   }

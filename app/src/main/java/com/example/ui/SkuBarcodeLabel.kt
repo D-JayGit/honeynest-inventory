@@ -123,8 +123,10 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
 fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val printableItems = items.filter { !it.sku.isNullOrBlank() }
+    val inStockItems = printableItems.filter { it.currentQuantity > 0 }
     val quantities = remember { mutableStateMapOf<Long, Int>() }
     val selectedCount = quantities.values.sum()
+    val allInStockSelected = inStockItems.isNotEmpty() && inStockItems.all { quantities.containsKey(it.id) }
     val excelExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(XLSX_MIME_TYPE)
     ) { uri ->
@@ -154,10 +156,10 @@ fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
-                        if (quantities.size == printableItems.size) quantities.clear()
-                        else printableItems.forEach { quantities[it.id] = maxOf(quantities[it.id] ?: 0, 1) }
+                        if (allInStockSelected) quantities.clear()
+                        else inStockItems.forEach { quantities[it.id] = it.currentQuantity }
                     }) {
-                        Text(if (quantities.size == printableItems.size) "Clear all" else "Select all")
+                        Text(if (allInStockSelected) "Clear all" else "Select all")
                     }
                     Text("$selectedCount labels", modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelLarge)
                 }
@@ -168,12 +170,17 @@ fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit)
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(checked = quantity > 0, onCheckedChange = { checked ->
-                                if (checked) quantities[item.id] = 1 else quantities.remove(item.id)
-                            })
+                            Checkbox(
+                                checked = quantity > 0,
+                                enabled = item.currentQuantity > 0,
+                                onCheckedChange = { checked ->
+                                    if (checked) quantities[item.id] = item.currentQuantity else quantities.remove(item.id)
+                                }
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text("₹" + String.format(Locale.getDefault(), "%.2f", item.sellingPrice) + " · " + (item.sku ?: "SKU pending"), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                Text("In stock: ${item.currentQuantity}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (quantity > 0) {
                                 IconButton(onClick = { if (quantity <= 1) quantities.remove(item.id) else quantities[item.id] = quantity - 1 }) {
