@@ -91,7 +91,7 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
                 Text("Color: ${ProductColorCatalog.displayLabel(item.colorCode, item.colorName)}")
                 Text("Size: ${ProductSizeCatalog.displayLabel(item.sizeCode)}")
                 Text("MRP: ₹" + String.format(Locale.getDefault(), "%.2f", labelMrp(item)))
-                Text("Barcode data: ${item.barcode.ifBlank { item.sku.orEmpty() }}", style = MaterialTheme.typography.bodySmall)
+                Text("Barcode data: ${flashLabelBarcodeValue(item)}", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = copies,
                     onValueChange = { copies = it.filter(Char::isDigit).take(3) },
@@ -275,7 +275,7 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
             ProductColorCatalog.displayLabel(item.colorCode, item.colorName).takeUnless { item.colorCode.equals("NA", true) }.orEmpty(),
             ProductSizeCatalog.displayLabel(item.sizeCode).takeUnless { item.sizeCode.equals("NA", true) }.orEmpty(),
             String.format(Locale.US, if (labelMrp(item) % 1.0 == 0.0) "%.0f" else "%.2f", labelMrp(item)),
-            item.barcode.trim().ifBlank { item.sku.orEmpty() },
+            flashLabelBarcodeValue(item),
             item.sku.orEmpty(),
             item.description
         )
@@ -291,6 +291,13 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
     workbook.write("</sheetData></worksheet>".toByteArray(Charsets.UTF_8))
     workbook.closeEntry()
     workbook.finish()
+}
+
+private fun flashLabelBarcodeValue(item: InventoryItem): String {
+    val barcode = item.barcode.trim()
+    val sku = item.sku.orEmpty().trim()
+    return if (barcode.startsWith("HN-AUTO-", ignoreCase = true) && sku.isNotBlank()) sku
+    else barcode.ifBlank { sku }
 }
 
 private fun shareSkuLabelPdf(context: Context, labelQuantities: List<Pair<InventoryItem, Int>>) {
