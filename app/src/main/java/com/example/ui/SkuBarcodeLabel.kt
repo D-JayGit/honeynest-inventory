@@ -91,7 +91,7 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
                 Text("Color: ${ProductColorCatalog.displayLabel(item.colorCode, item.colorName)}")
                 Text("Size: ${ProductSizeCatalog.displayLabel(item.sizeCode)}")
                 Text("MRP: ₹" + String.format(Locale.getDefault(), "%.2f", labelMrp(item)))
-                Text("Barcode data: ${item.sku.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                Text("Barcode data: ${item.barcode.ifBlank { item.sku.orEmpty() }}", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = copies,
                     onValueChange = { copies = it.filter(Char::isDigit).take(3) },
@@ -101,7 +101,7 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "Export this Excel file, then import it in FlashLabel Pro. Bind the label's text fields to Name, Color, Size, MRP, and Details; set its Code 128 barcode to the Barcode field.",
+                    "Export this Excel file, then import it in FlashLabel Pro. Bind the barcode to the Barcode column and keep SKU as a separate text field. Use Code 128 for alphanumeric values; turn off the barcode's built-in text if it appears tiny, then add the SKU as normal label text.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -151,7 +151,7 @@ fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit)
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Excel export creates one data row per label. In a 50 × 25 mm FlashLabel template, bind text to Name, Color, Size, MRP, and Details; set Code 128 to the Barcode field, then import the workbook.",
+                    "Excel export creates one data row per label. Bind the barcode to the Barcode column and keep SKU as a separate text field. Use Code 128 for alphanumeric values; turn off built-in barcode text if it appears tiny, then add the SKU as normal label text.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -275,7 +275,7 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
             ProductColorCatalog.displayLabel(item.colorCode, item.colorName).takeUnless { item.colorCode.equals("NA", true) }.orEmpty(),
             ProductSizeCatalog.displayLabel(item.sizeCode).takeUnless { item.sizeCode.equals("NA", true) }.orEmpty(),
             String.format(Locale.US, if (labelMrp(item) % 1.0 == 0.0) "%.0f" else "%.2f", labelMrp(item)),
-            item.sku.orEmpty(),
+            item.barcode.trim().ifBlank { item.sku.orEmpty() },
             item.sku.orEmpty(),
             item.description
         )
