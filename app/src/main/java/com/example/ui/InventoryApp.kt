@@ -1836,6 +1836,7 @@ fun InventoryItemRow(
 @Composable
 fun CameraPreview(
     isScanning: Boolean,
+    validBarcodeValues: Set<String>,
     onBarcodeScanned: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1847,6 +1848,9 @@ fun CameraPreview(
     val missedBarcodeFrames = remember { AtomicInteger(0) }
     val lastBarcodeReportedAt = remember { AtomicLong(0L) }
     val latestIsScanning by rememberUpdatedState(isScanning)
+    val latestValidBarcodeValues by rememberUpdatedState(
+        validBarcodeValues.mapTo(mutableSetOf()) { it.trim().uppercase(Locale.ROOT) }
+    )
     val latestOnBarcodeScanned by rememberUpdatedState(onBarcodeScanned)
     val barcodeScanner = remember {
         BarcodeScanning.getClient(
@@ -1903,7 +1907,11 @@ fun CameraPreview(
                                 )
                                     barcodeScanner.process(inputImage)
                                     .addOnSuccessListener { barcodes ->
-                                        val barcode = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }
+                                        val barcode = barcodes.firstOrNull { candidate ->
+                                            val value = candidate.rawValue?.trim()
+                                            !value.isNullOrBlank() &&
+                                                value.uppercase(Locale.ROOT) in latestValidBarcodeValues
+                                        }
                                         val rawValue = barcode?.rawValue
                                         if (rawValue != null) {
                                             missedBarcodeFrames.set(0)
@@ -3564,6 +3572,12 @@ fun SalesTab(
 
     val activeSession = billingSessions.firstOrNull { it.session.id == activeBillingSessionId }
         ?: billingSessions.firstOrNull()
+    val validBarcodeValues = remember(items) {
+        items.flatMap { item -> listOf(item.barcode, item.sku.orEmpty()) }
+            .map { it.trim().uppercase(Locale.ROOT) }
+            .filter(String::isNotBlank)
+            .toSet()
+    }
     val billItems = activeSession?.items.orEmpty()
     val subtotal = billItems.sumOf { it.unitPrice * it.quantity }
     val enteredDiscount = discountEntry.toDoubleOrNull()
@@ -3761,6 +3775,7 @@ fun SalesTab(
                             Box(Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)) {
                                 CameraPreview(
                                     isScanning = cameraScanning,
+                                    validBarcodeValues = validBarcodeValues,
                                     onBarcodeScanned = { code ->
                                         barcodeEntry = code
                                         addBarcodeToBill(code, scanned = true)
