@@ -2740,12 +2740,13 @@ fun AddEditProductDialog(
                 // Input fields
                 OutlinedTextField(
                     value = barcode,
-                    onValueChange = { barcode = it },
-                    label = { Text("Existing Barcode / GTIN (optional)") },
+                    onValueChange = {},
+                    label = { Text("Barcode (assigned automatically after save)") },
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_barcode"),
+                    readOnly = true,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
                 )

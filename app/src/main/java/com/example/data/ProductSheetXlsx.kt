@@ -17,7 +17,7 @@ object ProductSheetXlsx {
     private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024
     private const val MAX_COLOR_OPTIONS_ROW = 501
     private val headers = listOf(
-        "barcode", "name", "description", "category", "quantity", "threshold",
+        "name", "description", "category", "quantity", "threshold",
         "purchase_price", "mrp", "discount_percentage", "product_code", "color_code",
         "color_name", "size", "serial"
     )
