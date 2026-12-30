@@ -3982,19 +3982,10 @@ fun SalesTab(
                         } else if (billItems.isEmpty()) {
                             message = "Add at least one product before completing the purchase."
                         } else {
-                            val receiptLines = billItems.toList()
-                            val receiptSubtotal = subtotal
-                            val receiptDiscount = discountAmount
-                            val receiptTotal = total
                             isCheckingOut = true
                             onCompleteBillingSession(session.id) { error ->
                                 isCheckingOut = false
-                                if (error == null) {
-                                    message = "Purchase completed for ${session.customerName}. Start or select another customer bill."
-                                    shareSalesReceiptPdf(context, session, receiptLines, receiptSubtotal, receiptDiscount, receiptTotal)
-                                } else {
-                                    message = error
-                                }
+                                message = error ?: ("Purchase completed for " + session.customerName + ". Start or select another customer bill.")
                             }
                         }
                     },
