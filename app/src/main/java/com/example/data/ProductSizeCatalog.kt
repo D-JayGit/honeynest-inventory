@@ -15,6 +15,14 @@ object ProductSizeCatalog {
         ProductSizeOption("1824M", "18-24 Months"),
         ProductSizeOption("12Y", "1 - 2 Years"),
         ProductSizeOption("23Y", "2 - 3 Years"),
+        ProductSizeOption("34Y", "3 - 4 Years"),
+        ProductSizeOption("45Y", "4 - 5 Years"),
+        ProductSizeOption("56Y", "5 - 6 Years"),
+        ProductSizeOption("67Y", "6 - 7 Years"),
+        ProductSizeOption("78Y", "7 - 8 Years"),
+        ProductSizeOption("89Y", "8 - 9 Years"),
+        ProductSizeOption("910Y", "9 - 10 Years"),
+        ProductSizeOption("1011Y", "10 - 11 Years"),
         ProductSizeOption("NA", "Not applicable")
     )
 
@@ -31,6 +39,14 @@ object ProductSizeCatalog {
             "1824" -> "18-24 Months"
             "12" -> "1 - 2 Years"
             "23" -> "2 - 3 Years"
+            "34" -> "3 - 4 Years"
+            "45" -> "4 - 5 Years"
+            "56" -> "5 - 6 Years"
+            "67" -> "6 - 7 Years"
+            "78" -> "7 - 8 Years"
+            "89" -> "8 - 9 Years"
+            "910" -> "9 - 10 Years"
+            "1011" -> "10 - 11 Years"
             else -> normalized
         }
     }
@@ -49,6 +65,14 @@ object ProductSizeCatalog {
             "1824", "1824M", "1824MONTH", "1824MONTHS" -> "1824M"
             "12", "12Y", "12YEAR", "12YEARS" -> "12Y"
             "23", "23Y", "23YEAR", "23YEARS" -> "23Y"
+            "34", "34Y", "34YEAR", "34YEARS" -> "34Y"
+            "45", "45Y", "45YEAR", "45YEARS" -> "45Y"
+            "56", "56Y", "56YEAR", "56YEARS" -> "56Y"
+            "67", "67Y", "67YEAR", "67YEARS" -> "67Y"
+            "78", "78Y", "78YEAR", "78YEARS" -> "78Y"
+            "89", "89Y", "89YEAR", "89YEARS" -> "89Y"
+            "910", "910Y", "910YEAR", "910YEARS" -> "910Y"
+            "1011", "1011Y", "1011YEAR", "1011YEARS" -> "1011Y"
             else -> compact
         }
         return code.takeIf { it.matches(Regex("^[A-Z0-9]{1,10}$")) }
