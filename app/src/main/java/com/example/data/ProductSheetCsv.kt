@@ -50,7 +50,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             val index = headers.indexOf(column)
             return if (index >= 0) row.getOrNull(index)?.trim().orEmpty().ifBlank { default } else default
         }
-        fun parseInt(column: String, default: Int): Int? = value(column, default.toString()).toIntOrNull()
+        fun parseInt(column: String, default: Int): Int? = parseWholeNumber(value(column, default.toString()))
         fun parsePrice(column: String, default: Double): Double? = value(column, default.toString())
             .replace("₹", "")
             .replace("Rs.", "", ignoreCase = true)
@@ -128,6 +128,11 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
 
     if (products.isEmpty() && errors.isEmpty()) errors += "No product rows were found below the header."
     return ProductSheetPreview(products, errors, records.size - 1)
+}
+
+private fun parseWholeNumber(value: String): Int? {
+    val number = value.trim().toBigDecimalOrNull() ?: return null
+    return runCatching { number.intValueExact() }.getOrNull()
 }
 
 private fun parseCsvRecords(csv: String): List<List<String>> {
