@@ -153,6 +153,19 @@ fun InventoryApp(viewModel: InventoryViewModel) {
         return
     }
     val items by viewModel.allItems.collectAsStateWithLifecycle()
+    val savedCustomColors = remember(items) {
+        items.mapNotNull { item ->
+            val code = item.colorCode.trim().uppercase(Locale.ROOT)
+            val name = item.colorName.trim()
+            val matchesStandard = ProductColorCatalog.options.any {
+                it.code.equals(code, ignoreCase = true) && it.label.equals(name, ignoreCase = true)
+            }
+            if (code.isNotBlank() && !code.equals("NA", ignoreCase = true) && name.isNotBlank() && !matchesStandard) {
+                ProductColorOption(code, name)
+            } else null
+        }.distinctBy { "${it.code}:${it.label.lowercase(Locale.ROOT)}" }
+            .sortedBy { it.label.lowercase(Locale.ROOT) }
+    }
     val transactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val lowStockList by viewModel.lowStockItems.collectAsStateWithLifecycle()
     val billingSessions by viewModel.openBillingSessions.collectAsStateWithLifecycle()
@@ -634,6 +647,7 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                 val apiState = viewModel.apiLookupState.collectAsStateWithLifecycle().value
                 AddEditProductDialog(
                     initialItem = initialItemToPass,
+                    savedCustomColors = savedCustomColors,
                     onDismiss = { 
                         showAddItemDialog = false 
                         viewModel.clearScannedState()
@@ -2559,6 +2573,7 @@ fun AuditAndAlertsTab(
 @Composable
 fun AddEditProductDialog(
     initialItem: InventoryItem?,
+    savedCustomColors: List<ProductColorOption> = emptyList(),
     onDismiss: () -> Unit,
     lookupState: ApiLookupState = ApiLookupState.Idle,
     onSave: (
@@ -2579,6 +2594,10 @@ fun AddEditProductDialog(
     ) -> Unit
 ) {
 	val isCreating = initialItem == null || initialItem.id == 0L
+    val availableColors = remember(savedCustomColors) {
+        (ProductColorCatalog.options + savedCustomColors)
+            .distinctBy { "${it.code.uppercase(Locale.ROOT)}:${it.label.lowercase(Locale.ROOT)}" }
+    }
     // Reset or update state when initialItem changes (crucial for prefill to reflect instantly in the state!)
     var name by remember(initialItem) { mutableStateOf(initialItem?.name ?: "") }
     var barcode by remember(initialItem) { mutableStateOf(initialItem?.barcode ?: "") }
@@ -2586,8 +2605,14 @@ fun AddEditProductDialog(
     var productCode by remember(initialItem) { mutableStateOf(if (initialItem == null) "" else initialItem.productCode) }
     var colorCode by remember(initialItem) { mutableStateOf(initialItem?.colorCode ?: "NA") }
     var colorName by remember(initialItem) { mutableStateOf(initialItem?.colorName ?: "") }
-    var customColor by remember(initialItem) {
-        mutableStateOf(initialItem != null && initialItem.colorCode != "NA" && ProductColorCatalog.options.none { it.code == initialItem.colorCode })
+    var customColor by remember(initialItem, availableColors) {
+        mutableStateOf(
+            initialItem != null && !initialItem.colorCode.equals("NA", ignoreCase = true) &&
+                availableColors.none {
+                    it.code.equals(initialItem.colorCode, ignoreCase = true) &&
+                        (initialItem.colorName.isBlank() || it.label.equals(initialItem.colorName, ignoreCase = true))
+                }
+        )
     }
     var sizeCode by remember(initialItem) { mutableStateOf(initialItem?.sizeCode ?: "NA") }
     var colorMenuExpanded by remember(initialItem) { mutableStateOf(false) }
@@ -2767,7 +2792,12 @@ fun AddEditProductDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             OutlinedTextField(
-                                value = if (customColor) colorName.ifBlank { "Custom color" } else ProductColorCatalog.displayLabel(colorCode, colorName),
+                                value = if (customColor) colorName.ifBlank { "Custom color" } else {
+                                    availableColors.firstOrNull {
+                                        it.code.equals(colorCode, ignoreCase = true) &&
+                                            (colorName.isBlank() || it.label.equals(colorName, ignoreCase = true))
+                                    }?.label ?: ProductColorCatalog.displayLabel(colorCode, colorName)
+                                },
                                 onValueChange = {},
                                 label = { Text("Color") },
                                 modifier = Modifier.fillMaxWidth().menuAnchor().testTag("input_color_code"),
@@ -2779,7 +2809,7 @@ fun AddEditProductDialog(
                                 expanded = colorMenuExpanded,
                                 onDismissRequest = { colorMenuExpanded = false }
                             ) {
-                                ProductColorCatalog.options.forEach { option ->
+                                availableColors.forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option.label) },
                                         onClick = {
