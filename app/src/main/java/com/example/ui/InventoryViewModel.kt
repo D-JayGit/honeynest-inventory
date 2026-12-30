@@ -280,11 +280,14 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     private fun InventoryItem.toBackendRequest(bootstrapSku: String? = null) = com.example.data.api.ProductWriteRequest(
-        barcode = barcode.ifBlank { sku ?: bootstrapSku ?: "HN-AUTO-${UUID.randomUUID()}" }, name = name, description = description, category = category,
+        barcode = barcode.ifBlank { generateCompactBarcode() }, name = name, description = description, category = category,
         currentQuantity = currentQuantity, threshold = threshold, purchasePrice = purchasePrice,
         sellingPrice = sellingPrice, listPrice = listPrice, discountPercentage = discountPercentage,
         productCode = productCode, colorCode = colorCode, colorName = colorName, sizeCode = sizeCode, sku = sku ?: bootstrapSku
     )
+
+    private fun generateCompactBarcode(): String =
+        "HN-${UUID.randomUUID().toString().replace("-", "").take(12).uppercase(Locale.ROOT)}"
 
     private fun parseBackendTimestamp(value: String): Long {
         return try {
@@ -542,9 +545,19 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     fun previewProductSheetCsv(csv: String, onComplete: (ProductSheetPreview) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val result = try {
-                parseProductSheetCsv(csv, db.inventoryDao().getAllInventoryItemsSync())
+                // The backend is authoritative. Room may still contain stale products from an
+                // earlier device-local session, so duplicate validation must use a fresh server list.
+                val serverItems = backendRepository.products().map { product ->
+                    InventoryItem(barcode = product.barcode, name = product.name, sku = product.sku)
+                }
+                parseProductSheetCsv(csv, serverItems)
             } catch (error: Exception) {
-                ProductSheetPreview(emptyList(), listOf(error.message ?: "Could not read the CSV file."), 0)
+                val message = when (error) {
+                    is retrofit2.HttpException -> "Could not check existing products on the server (HTTP ${error.code()})."
+                    is java.io.IOException -> "Could not reach the server to check for duplicate barcodes or SKUs."
+                    else -> error.message ?: "Could not read the CSV or Excel file."
+                }
+                ProductSheetPreview(emptyList(), listOf(message), 0)
             }
             withContext(Dispatchers.Main) { onComplete(result) }
         }
@@ -556,14 +569,19 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
             var importedCount = 0
             products.forEachIndexed { index, product ->
                 try {
-                    if (product.barcode.isNotBlank() && repository.getItemByBarcode(product.barcode) != null) {
-                        errors += "${product.name}: barcode is already in inventory."
-                        return@forEachIndexed
-                    }
                     backendRepository.createProduct(product.toBackendRequest())
                     importedCount++
-                } catch (_: Exception) {
-                    errors += "Row ${index + 2}: ${product.name} could not be saved. Check for duplicate barcodes or SKUs."
+                } catch (error: Exception) {
+                    val reason = when (error) {
+                        is retrofit2.HttpException -> if (error.code() == 409) {
+                            "barcode or SKU conflicts with a product on the server (HTTP 409)"
+                        } else {
+                            "server rejected the product (HTTP ${error.code()})"
+                        }
+                        is java.io.IOException -> "could not connect to the server"
+                        else -> error.message?.takeIf(String::isNotBlank) ?: "could not be saved"
+                    }
+                    errors += "Row ${index + 2}: ${product.name}: $reason."
                 }
             }
             if (importedCount > 0) runCatching { db.inventoryDao().replaceInventoryCache(backendRepository.products().map { it.toInventoryItem() }) }

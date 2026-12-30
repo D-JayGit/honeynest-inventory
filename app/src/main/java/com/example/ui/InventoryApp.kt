@@ -1707,7 +1707,7 @@ fun InventoryItemRow(
                     horizontalAlignment = Alignment.End
                 ) {
                     Text(
-                        text = "$${String.format(Locale.getDefault(), "%.2f", item.sellingPrice)}",
+                        text = "₹${String.format(Locale.getDefault(), "%.2f", item.sellingPrice)}",
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.primary
@@ -1743,7 +1743,7 @@ fun InventoryItemRow(
                         // Details helper
                         Column {
                             Text(
-                                text = "Cost Stock Rate: $${String.format(Locale.getDefault(), "%.2f", item.purchasePrice)}",
+                                text = "Cost Stock Rate: ₹${String.format(Locale.getDefault(), "%.2f", item.purchasePrice)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -3177,7 +3177,7 @@ fun LedgerTab(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Bulk upload products", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "Download the template, fill it in Google Sheets, then export as CSV. Selling price is calculated from MRP and discount; blank barcodes get an app-generated SKU barcode.",
+                    "Download the Excel template (.xlsx) and fill it in Excel or another spreadsheet app. Use the built-in dropdowns for standard colors and sizes, or type custom values. You can also import CSV files.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3537,16 +3537,26 @@ fun SalesTab(
     val billItems = activeSession?.items.orEmpty()
     val subtotal = billItems.sumOf { it.unitPrice * it.quantity }
     val enteredDiscount = discountEntry.toDoubleOrNull()
-    val discountIsValid = enteredDiscount != null && enteredDiscount >= 0.0 && when (discountMode) {
+    val discountIsValid = enteredDiscount != null && enteredDiscount.isFinite() && enteredDiscount >= 0.0 && when (discountMode) {
         "AMOUNT" -> enteredDiscount <= subtotal
+        "FINAL_AMOUNT" -> enteredDiscount <= subtotal
         else -> enteredDiscount <= 100.0
     }
     val previewDiscount = if (discountIsValid) enteredDiscount!! else 0.0
-    val discountAmount = if (discountMode == "AMOUNT") previewDiscount.coerceAtMost(subtotal) else subtotal * previewDiscount / 100.0
-    val total = (subtotal - discountAmount).coerceAtLeast(0.0)
+    val finalAmountDiscountPercent = if (subtotal > 0.0) {
+        ((subtotal - previewDiscount) / subtotal * 100.0).coerceIn(0.0, 100.0)
+    } else 0.0
+    val appliedDiscountMode = if (discountMode == "FINAL_AMOUNT") "PERCENTAGE" else discountMode
+    val appliedDiscountValue = if (discountMode == "FINAL_AMOUNT") finalAmountDiscountPercent else previewDiscount
+    val discountAmount = when (discountMode) {
+        "AMOUNT" -> previewDiscount.coerceAtMost(subtotal)
+        "FINAL_AMOUNT" -> (subtotal - previewDiscount).coerceAtLeast(0.0)
+        else -> subtotal * previewDiscount / 100.0
+    }
+    val total = if (discountMode == "FINAL_AMOUNT" && discountIsValid) previewDiscount else (subtotal - discountAmount).coerceAtLeast(0.0)
     val savedDiscountMode = activeSession?.session?.discountType ?: "PERCENTAGE"
     val savedDiscount = activeSession?.session?.discountValue ?: 0.0
-    val discountIsApplied = discountIsValid && discountMode == savedDiscountMode && previewDiscount == savedDiscount
+    val discountIsApplied = discountIsValid && appliedDiscountMode == savedDiscountMode && kotlin.math.abs(appliedDiscountValue - savedDiscount) < 0.000001
     val quantitiesByItem = billItems.associate { it.itemId to it.quantity }
 
     LaunchedEffect(activeSession?.session?.id) {
@@ -3867,6 +3877,12 @@ fun SalesTab(
                                 label = { Text("Amount") },
                                 enabled = activeSession != null && !isCheckingOut
                             )
+                            FilterChip(
+                                selected = discountMode == "FINAL_AMOUNT",
+                                onClick = { discountMode = "FINAL_AMOUNT" },
+                                label = { Text("Final amount") },
+                                enabled = activeSession != null && !isCheckingOut
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -3884,8 +3900,14 @@ fun SalesTab(
                                     }
                                 },
                                 modifier = Modifier.weight(1f).testTag("billing_discount_value"),
-                                label = { Text(if (discountMode == "AMOUNT") "Discount amount" else "Discount (%)") },
-                                prefix = { if (discountMode == "AMOUNT") Text("₹") },
+                                label = {
+                                    Text(when (discountMode) {
+                                        "AMOUNT" -> "Discount amount"
+                                        "FINAL_AMOUNT" -> "Final bill amount"
+                                        else -> "Discount (%)"
+                                    })
+                                },
+                                prefix = { if (discountMode != "PERCENTAGE") Text("₹") },
                                 suffix = { if (discountMode == "PERCENTAGE") Text("%") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -3893,16 +3915,15 @@ fun SalesTab(
                             )
                             Button(
                                 onClick = {
-                                    val percent = enteredDiscount
-                                    if (percent == null || !discountIsValid) {
-                                        message = if (discountMode == "AMOUNT") {
-                                            "Discount amount must be between ₹0 and the bill subtotal."
-                                        } else {
-                                            "Percentage discount must be between 0% and 100%."
+                                    if (enteredDiscount == null || !discountIsValid) {
+                                        message = when (discountMode) {
+                                            "AMOUNT" -> "Discount amount must be between ₹0 and the bill subtotal."
+                                            "FINAL_AMOUNT" -> "Final bill amount must be between ₹0 and the subtotal."
+                                            else -> "Percentage discount must be between 0% and 100%."
                                         }
                                     } else if (activeSession != null) {
                                         isApplyingDiscount = true
-                                        onSetBillingSessionDiscount(activeSession.session.id, discountMode, percent) { error ->
+                                        onSetBillingSessionDiscount(activeSession.session.id, appliedDiscountMode, appliedDiscountValue) { error ->
                                             isApplyingDiscount = false
                                             message = error ?: "Discount applied to this bill."
                                         }
@@ -3913,10 +3934,23 @@ fun SalesTab(
                         }
                         if (!discountIsValid) {
                             Text(
-                                if (discountMode == "AMOUNT") "Enter an amount no greater than the subtotal." else "Enter a percentage from 0% to 100%.",
+                                when (discountMode) {
+                                    "AMOUNT" -> "Enter an amount no greater than the subtotal."
+                                    "FINAL_AMOUNT" -> "Enter a final amount no greater than the subtotal."
+                                    else -> "Enter a percentage from 0% to 100%."
+                                },
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall
                             )
+                        } else if (discountMode == "FINAL_AMOUNT") {
+                            Text(
+                                "Calculated discount: ${String.format(Locale.getDefault(), "%.2f", finalAmountDiscountPercent)}% · ₹${String.format(Locale.getDefault(), "%.2f", discountAmount)} off",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (!discountIsApplied) {
+                                Text("Apply the discount before completing the bill.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
                         } else if (!discountIsApplied) {
                             Text("Apply the discount before completing the bill.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }

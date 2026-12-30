@@ -34,9 +34,12 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
 
     val barcodeIndex = headers.indexOf("barcode")
     val existingBarcodes = existingItems
-        .flatMap { listOf(it.barcode, it.sku.orEmpty()) }
+        .map { it.barcode }
         .map { it.trim().lowercase() }
         .filter { it.isNotBlank() }
+        .toMutableSet()
+    val existingSkus = existingItems
+        .mapNotNull { it.sku?.trim()?.lowercase()?.takeIf(String::isNotBlank) }
         .toMutableSet()
     val products = mutableListOf<InventoryItem>()
     val errors = mutableListOf<String>()
@@ -92,7 +95,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         if (barcode.isNotBlank() && barcode.lowercase() in existingBarcodes) {
             rowErrors += "barcode is already used in inventory or repeated in this file"
         }
-        if (customSku != null && customSku.lowercase() in existingBarcodes) {
+        if (customSku != null && customSku.lowercase() in existingSkus) {
             rowErrors += "serial creates an SKU that is already used in inventory or repeated in this file"
         }
 
@@ -101,7 +104,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             return@forEachIndexed
         }
         if (barcode.isNotBlank()) existingBarcodes += barcode.lowercase()
-        if (customSku != null) existingBarcodes += customSku.lowercase()
+        if (customSku != null) existingSkus += customSku.lowercase()
 
         val sellingPrice = listPrice!! * (1.0 - discount!! / 100.0)
         products += InventoryItem(
