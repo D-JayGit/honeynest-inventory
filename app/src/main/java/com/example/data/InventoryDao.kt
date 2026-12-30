@@ -30,6 +30,15 @@ interface InventoryDao {
     @Query("DELETE FROM inventory_items")
     suspend fun deleteAllInventoryItems()
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replaceCachedInventoryItems(items: List<InventoryItem>)
+
+    @Transaction
+    suspend fun replaceInventoryCache(items: List<InventoryItem>) {
+        deleteAllInventoryItems()
+        if (items.isNotEmpty()) replaceCachedInventoryItems(items)
+    }
+
     @Query("SELECT * FROM inventory_items")
     suspend fun getAllInventoryItemsSync(): List<InventoryItem>
 
@@ -52,6 +61,29 @@ interface InventoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveBillingSessionItem(item: BillingSessionItem)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replaceCachedBillingSessions(sessions: List<BillingSession>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replaceCachedBillingItems(items: List<BillingSessionItem>)
+
+    @Query("DELETE FROM billing_session_items")
+    suspend fun deleteAllBillingSessionItems()
+
+    @Query("DELETE FROM billing_sessions")
+    suspend fun deleteAllBillingSessions()
+
+    @Query("DELETE FROM billing_sessions WHERE status = 'COMPLETED'")
+    suspend fun deleteCompletedBillingSessions()
+
+    @Transaction
+    suspend fun replaceBillingCache(sessions: List<BillingSession>, items: List<BillingSessionItem>) {
+        deleteAllBillingSessionItems()
+        deleteAllBillingSessions()
+        if (sessions.isNotEmpty()) replaceCachedBillingSessions(sessions)
+        if (items.isNotEmpty()) replaceCachedBillingItems(items)
+    }
 
     @Query("UPDATE billing_sessions SET updatedAt = :updatedAt WHERE id = :sessionId")
     suspend fun touchBillingSession(sessionId: Long, updatedAt: Long)
@@ -205,7 +237,8 @@ interface InventoryDao {
     ): Long {
         val savedItem = if (item.id == 0L) {
             val itemId = insertInventoryItem(item.copy(sku = null))
-            val sku = SkuGenerator.create(item.productCode, item.colorCode, item.sizeCode, itemId)
+            val sku = item.sku?.takeIf { it.isNotBlank() }
+                ?: SkuGenerator.create(item.productCode, item.colorCode, item.sizeCode, itemId)
             item.copy(
                 id = itemId,
                 sku = sku,
@@ -309,6 +342,18 @@ interface InventoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(transaction: StockTransaction): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun cacheTransactions(transactions: List<StockTransaction>)
+
+    @Query("DELETE FROM stock_transactions")
+    suspend fun clearTransactionCache()
+
+    @Transaction
+    suspend fun replaceTransactionCache(transactions: List<StockTransaction>) {
+        clearTransactionCache()
+        if (transactions.isNotEmpty()) cacheTransactions(transactions)
+    }
 
     // Reconciliation Sessions
     @Query("SELECT * FROM reconciliation_sessions ORDER BY date DESC")

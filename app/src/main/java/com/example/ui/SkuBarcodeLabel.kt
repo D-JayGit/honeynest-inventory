@@ -91,7 +91,7 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
                 Text("Color: ${ProductColorCatalog.displayLabel(item.colorCode, item.colorName)}")
                 Text("Size: ${ProductSizeCatalog.displayLabel(item.sizeCode)}")
                 Text("MRP: ₹" + String.format(Locale.getDefault(), "%.2f", labelMrp(item)))
-                Text("Barcode data: ${item.sku.orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                Text("Barcode data: ${flashLabelBarcodeValue(item)}", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = copies,
                     onValueChange = { copies = it.filter(Char::isDigit).take(3) },
@@ -101,7 +101,7 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "Export this Excel file, then import it in FlashLabel Pro. Bind the label's text fields to Name, Color, Size, MRP, and Details; set its Code 128 barcode to the Barcode field.",
+                    "Export this Excel file, then import it in FlashLabel Pro. Bind the barcode to the Barcode column and keep SKU as a separate text field. Use Code 128 for alphanumeric values; turn off the barcode's built-in text if it appears tiny, then add the SKU as normal label text.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -123,8 +123,10 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
 fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val printableItems = items.filter { !it.sku.isNullOrBlank() }
+    val inStockItems = printableItems.filter { it.currentQuantity > 0 }
     val quantities = remember { mutableStateMapOf<Long, Int>() }
     val selectedCount = quantities.values.sum()
+    val allInStockSelected = inStockItems.isNotEmpty() && inStockItems.all { quantities.containsKey(it.id) }
     val excelExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(XLSX_MIME_TYPE)
     ) { uri ->
@@ -149,15 +151,15 @@ fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit)
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Excel export creates one data row per label. In a 50 × 25 mm FlashLabel template, bind text to Name, Color, Size, MRP, and Details; set Code 128 to the Barcode field, then import the workbook.",
+                    "Excel export creates one data row per label. Bind the barcode to the Barcode column and keep SKU as a separate text field. Use Code 128 for alphanumeric values; turn off built-in barcode text if it appears tiny, then add the SKU as normal label text.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
-                        if (quantities.size == printableItems.size) quantities.clear()
-                        else printableItems.forEach { quantities[it.id] = maxOf(quantities[it.id] ?: 0, 1) }
+                        if (allInStockSelected) quantities.clear()
+                        else inStockItems.forEach { quantities[it.id] = it.currentQuantity }
                     }) {
-                        Text(if (quantities.size == printableItems.size) "Clear all" else "Select all")
+                        Text(if (allInStockSelected) "Clear all" else "Select all")
                     }
                     Text("$selectedCount labels", modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelLarge)
                 }
@@ -168,12 +170,17 @@ fun BulkSkuBarcodeLabelDialog(items: List<InventoryItem>, onDismiss: () -> Unit)
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(checked = quantity > 0, onCheckedChange = { checked ->
-                                if (checked) quantities[item.id] = 1 else quantities.remove(item.id)
-                            })
+                            Checkbox(
+                                checked = quantity > 0,
+                                enabled = item.currentQuantity > 0,
+                                onCheckedChange = { checked ->
+                                    if (checked) quantities[item.id] = item.currentQuantity else quantities.remove(item.id)
+                                }
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text("₹" + String.format(Locale.getDefault(), "%.2f", item.sellingPrice) + " · " + (item.sku ?: "SKU pending"), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                Text("In stock: ${item.currentQuantity}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (quantity > 0) {
                                 IconButton(onClick = { if (quantity <= 1) quantities.remove(item.id) else quantities[item.id] = quantity - 1 }) {
@@ -268,7 +275,7 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
             ProductColorCatalog.displayLabel(item.colorCode, item.colorName).takeUnless { item.colorCode.equals("NA", true) }.orEmpty(),
             ProductSizeCatalog.displayLabel(item.sizeCode).takeUnless { item.sizeCode.equals("NA", true) }.orEmpty(),
             String.format(Locale.US, if (labelMrp(item) % 1.0 == 0.0) "%.0f" else "%.2f", labelMrp(item)),
-            item.sku.orEmpty(),
+            flashLabelBarcodeValue(item),
             item.sku.orEmpty(),
             item.description
         )
@@ -284,6 +291,13 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
     workbook.write("</sheetData></worksheet>".toByteArray(Charsets.UTF_8))
     workbook.closeEntry()
     workbook.finish()
+}
+
+private fun flashLabelBarcodeValue(item: InventoryItem): String {
+    val barcode = item.barcode.trim()
+    val sku = item.sku.orEmpty().trim()
+    return if (barcode.startsWith("HN-AUTO-", ignoreCase = true) && sku.isNotBlank()) sku
+    else barcode.ifBlank { sku }
 }
 
 private fun shareSkuLabelPdf(context: Context, labelQuantities: List<Pair<InventoryItem, Int>>) {

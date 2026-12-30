@@ -23,6 +23,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             "mrp" -> "list_price"
             "stock", "initial_stock" -> "quantity"
             "size_code", "age_size", "size_label" -> "size"
+            "serial_code", "serial_number", "alphanumeric_serial" -> "serial"
             else -> header.trim().lowercase().replace(' ', '_')
         }
     }
@@ -33,9 +34,12 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
 
     val barcodeIndex = headers.indexOf("barcode")
     val existingBarcodes = existingItems
-        .flatMap { listOf(it.barcode, it.sku.orEmpty()) }
+        .map { it.barcode }
         .map { it.trim().lowercase() }
         .filter { it.isNotBlank() }
+        .toMutableSet()
+    val existingSkus = existingItems
+        .mapNotNull { it.sku?.trim()?.lowercase()?.takeIf(String::isNotBlank) }
         .toMutableSet()
     val products = mutableListOf<InventoryItem>()
     val errors = mutableListOf<String>()
@@ -60,6 +64,12 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         val colorCode = SkuGenerator.normalizeCode(value("color_code", "NA"))
         val sizeInput = value("size", value("size_code", "NA"))
         val sizeCode = ProductSizeCatalog.codeForInput(sizeInput) ?: SkuGenerator.normalizeCode(sizeInput)
+        val serial = SkuGenerator.normalizeSerial(value("serial"))
+        val validComponents = SkuGenerator.isValidComponents(productCode, colorCode, sizeCode)
+        val validSerial = SkuGenerator.isValidOptionalSerial(serial)
+        val customSku = if (serial.isNotBlank() && validComponents && validSerial) {
+            SkuGenerator.createWithSerial(productCode, colorCode, sizeCode, serial)
+        } else null
         val quantity = parseInt("quantity", 0)
         val threshold = parseInt("threshold", 5)
         val purchasePrice = parsePrice("purchase_price", 0.0)
@@ -76,11 +86,17 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         if (!ProductColorCatalog.isKnownCode(colorCode) && value("color_name").isBlank()) {
             rowErrors += "custom colors need a color_name"
         }
-        if (!SkuGenerator.isValidComponents(productCode, colorCode, sizeCode)) {
-            rowErrors += "product_code and color_code need 2 letters/numbers; size must be New Born, an age range through 2–3 Years, or a 1–4 character code"
+        if (!validComponents) {
+            rowErrors += "product_code and color_code must each contain 1–4 letters/numbers; size must be a listed size, Not applicable (NA), or a custom size/code of up to 10 letters/numbers"
+        }
+        if (!validSerial) {
+            rowErrors += "serial must contain 1–12 letters or numbers, or be blank to generate it automatically"
         }
         if (barcode.isNotBlank() && barcode.lowercase() in existingBarcodes) {
             rowErrors += "barcode is already used in inventory or repeated in this file"
+        }
+        if (customSku != null && customSku.lowercase() in existingSkus) {
+            rowErrors += "serial creates an SKU that is already used in inventory or repeated in this file"
         }
 
         if (rowErrors.isNotEmpty()) {
@@ -88,6 +104,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             return@forEachIndexed
         }
         if (barcode.isNotBlank()) existingBarcodes += barcode.lowercase()
+        if (customSku != null) existingSkus += customSku.lowercase()
 
         val sellingPrice = listPrice!! * (1.0 - discount!! / 100.0)
         products += InventoryItem(
@@ -104,7 +121,8 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             productCode = productCode,
             colorCode = colorCode,
             colorName = value("color_name"),
-            sizeCode = sizeCode
+            sizeCode = sizeCode,
+            sku = customSku
         )
     }
 

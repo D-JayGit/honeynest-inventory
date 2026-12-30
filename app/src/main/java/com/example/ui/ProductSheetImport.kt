@@ -29,12 +29,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.InventoryItem
 import com.example.data.ProductSheetImportResult
 import com.example.data.ProductSheetPreview
+import com.example.data.ProductSheetXlsx
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private const val PRODUCTS_TEMPLATE =
-    "barcode,name,description,category,quantity,threshold,purchase_price,mrp,discount_percentage,product_code,color_code,color_name,size\n"
 
 @Composable
 fun BulkProductSheetActions(
@@ -49,30 +47,30 @@ fun BulkProductSheetActions(
     var isImporting by remember { mutableStateOf(false) }
 
     val templateLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
+        contract = ActivityResultContracts.CreateDocument(ProductSheetXlsx.MIME_TYPE)
     ) { uri ->
         if (uri != null) {
             scope.launch {
                 val saved = withContext(Dispatchers.IO) { writeTemplate(context, uri) }
                 Toast.makeText(
                     context,
-                    if (saved) "Template saved. Open it in Google Sheets, fill the rows, then export as CSV." else "Could not save the template.",
+                    if (saved) "Excel template saved. Choose standard size and color codes from the dropdowns, or type a custom value." else "Could not save the template.",
                     Toast.LENGTH_LONG
                 ).show()
             }
         }
     }
 
-    val csvPicker = rememberLauncherForActivityResult(
+    val productFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             isReading = true
             scope.launch {
-                val contents = withContext(Dispatchers.IO) { readCsv(context, uri) }
+                val contents = withContext(Dispatchers.IO) { readProductSheet(context, uri) }
                 if (contents == null) {
                     isReading = false
-                    Toast.makeText(context, "Could not read that CSV file.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Could not read that file. Select a CSV or .xlsx workbook.", Toast.LENGTH_LONG).show()
                 } else {
                     onPreviewCsv(contents) { parsed ->
                         isReading = false
@@ -85,14 +83,18 @@ fun BulkProductSheetActions(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(
-            onClick = { templateLauncher.launch("honeynest_products_template.csv") },
+            onClick = { templateLauncher.launch("honeynest_products_template.xlsx") },
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Download Google Sheets template") }
+        ) { Text("Download Excel template (.xlsx)") }
         Button(
-            onClick = { csvPicker.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel")) },
+            onClick = {
+                productFilePicker.launch(
+                    arrayOf("text/*", "application/csv", "application/vnd.ms-excel", ProductSheetXlsx.MIME_TYPE)
+                )
+            },
             enabled = !isReading,
             modifier = Modifier.fillMaxWidth()
-        ) { Text(if (isReading) "Reading…" else "Import CSV from Google Sheets") }
+        ) { Text(if (isReading) "Reading…" else "Import CSV or Excel workbook") }
     }
 
     preview?.let { parsed ->
@@ -102,7 +104,8 @@ fun BulkProductSheetActions(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${parsed.products.size} valid products from ${parsed.rowCount} rows.")
-                    Text("Rows with errors will be skipped. Blank barcodes are allowed; the app generates a barcode and SKU. Format barcode cells as plain text to preserve leading zeros.")
+                    Text("Rows with errors will be skipped. Blank barcodes are allowed. Leave serial blank to auto-generate it, or enter 1–12 letters/numbers for a custom serial. Keep barcode and serial cells as text to preserve leading zeros.")
+                    Text("The Excel template includes dropdowns for standard color codes and sizes. You can also type a custom color or size; custom sizes can be up to 10 letters or numbers. For no size, choose Not applicable or enter NA.")
                     if (parsed.errors.isNotEmpty()) {
                         Text("Skipped rows", fontWeight = FontWeight.SemiBold)
                         LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
@@ -156,14 +159,25 @@ fun BulkProductSheetActions(
     }
 }
 
-private fun readCsv(context: Context, uri: Uri): String? = try {
-    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-} catch (_: Exception) {
-    null
+private fun readProductSheet(context: Context, uri: Uri): String? {
+    return try {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val isXlsx = bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+        val isLegacyXls = bytes.size >= 4 &&
+            bytes[0] == 0xD0.toByte() && bytes[1] == 0xCF.toByte() &&
+            bytes[2] == 0x11.toByte() && bytes[3] == 0xE0.toByte()
+        when {
+            isXlsx -> ProductSheetXlsx.toCsv(bytes)
+            isLegacyXls -> null
+            else -> String(bytes, Charsets.UTF_8)
+        }
+    } catch (_: Exception) {
+        null
+    }
 }
 
 private fun writeTemplate(context: Context, uri: Uri): Boolean = try {
-    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(PRODUCTS_TEMPLATE) } != null
+    context.contentResolver.openOutputStream(uri)?.use { it.write(ProductSheetXlsx.createTemplate()) } != null
 } catch (_: Exception) {
     false
 }
