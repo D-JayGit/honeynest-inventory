@@ -4,6 +4,7 @@ import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.TreeMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -22,7 +23,7 @@ object ProductSheetXlsx {
 
     fun createTemplate(): ByteArray {
         val sizes = ProductSizeCatalog.options.map { it.label }
-        val colors = ProductColorCatalog.options.map { it.code }
+        val colors = ProductColorCatalog.options
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
             zip.addText("[Content_Types].xml", contentTypesXml)
@@ -55,9 +56,30 @@ object ProductSheetXlsx {
         val sheet = entries["xl/worksheets/sheet1.xml"]
             ?: throw IllegalArgumentException("This Excel workbook has no readable first worksheet.")
         val sharedStrings = entries["xl/sharedStrings.xml"]?.let(::readSharedStrings).orEmpty()
-        val rows = readSheetRows(sheet, sharedStrings).filterNot { row -> row.all(String::isBlank) }
+        val rows = readSheetRows(sheet, sharedStrings)
+            .filterNot { row -> row.all(String::isBlank) }
+            .withColorCodesFromNames()
         require(rows.isNotEmpty()) { "The selected Excel worksheet is empty." }
         return rows.joinToString("\n") { row -> row.joinToString(",") { csvCell(it) } }
+    }
+
+    /** Formula cells can arrive without cached values, so resolve built-in color names during import too. */
+    private fun List<List<String>>.withColorCodesFromNames(): List<List<String>> {
+        val header = firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } ?: return this
+        val codeIndex = header.indexOf("color_code")
+        val nameIndex = header.indexOf("color_name")
+        if (codeIndex < 0 || nameIndex < 0) return this
+
+        return mapIndexed { rowIndex, row ->
+            if (rowIndex == 0) return@mapIndexed row
+            val values = row.toMutableList()
+            val requiredSize = maxOf(codeIndex, nameIndex) + 1
+            while (values.size < requiredSize) values += ""
+            if (values[codeIndex].isBlank()) {
+                ProductColorCatalog.codeForInput(values[nameIndex])?.let { values[codeIndex] = it }
+            }
+            values
+        }
     }
 
     private fun readSharedStrings(xml: ByteArray): List<String> {
@@ -179,6 +201,10 @@ object ProductSheetXlsx {
 
     private fun productsSheetXml(): String {
         val headingCells = headers.mapIndexed { index, text -> inlineCell(index, 1, text) }.joinToString("")
+        val formulaRows = (2..501).joinToString("") { row ->
+            val formula = "IF(L$row=\"\",\"\",IFERROR(VLOOKUP(L$row,ColorNameCodes,2,FALSE),\"\"))"
+            "<row r=\"$row\"><c r=\"K$row\" t=\"str\"><f>$formula</f><v></v></c></row>"
+        }
         return """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
             <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -192,10 +218,10 @@ object ProductSheetXlsx {
                 <col min="10" max="13" width="18" customWidth="1"/>
                 <col min="14" max="14" width="18" customWidth="1" style="1"/>
               </cols>
-              <sheetData><row r="1">$headingCells</row></sheetData>
+              <sheetData><row r="1">$headingCells</row>$formulaRows</sheetData>
               <autoFilter ref="A1:N501"/>
               <dataValidations count="2">
-                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="K2:K501"><formula1>ColorCodeOptions</formula1></dataValidation>
+                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="L2:L501"><formula1>ColorNameOptions</formula1></dataValidation>
                 <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="M2:M501"><formula1>SizeOptions</formula1></dataValidation>
               </dataValidations>
               <pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>
@@ -203,15 +229,18 @@ object ProductSheetXlsx {
         """.trimIndent()
     }
 
-    private fun optionsSheetXml(sizes: List<String>, colors: List<String>): String {
+    private fun optionsSheetXml(sizes: List<String>, colors: List<ProductColorOption>): String {
         val rows = buildString {
-            append("<row r=\"1\">${inlineCell(0, 1, "Sizes")} ${inlineCell(1, 1, "Color codes")}</row>")
+            append("<row r=\"1\">${inlineCell(0, 1, "Sizes")} ${inlineCell(1, 1, "Color names")} ${inlineCell(2, 1, "Color codes")}</row>")
             val count = maxOf(sizes.size, colors.size)
             for (index in 0 until count) {
                 val excelRow = index + 2
                 append("<row r=\"$excelRow\">")
                 sizes.getOrNull(index)?.let { append(inlineCell(0, excelRow, it)) }
-                colors.getOrNull(index)?.let { append(inlineCell(1, excelRow, it)) }
+                colors.getOrNull(index)?.let {
+                    append(inlineCell(1, excelRow, it.label))
+                    append(inlineCell(2, excelRow, it.code))
+                }
                 append("</row>")
             }
         }
@@ -248,9 +277,10 @@ object ProductSheetXlsx {
           <sheets><sheet name="Products" sheetId="1" r:id="rId1"/><sheet name="Options" sheetId="2" state="hidden" r:id="rId2"/></sheets>
           <definedNames>
             <definedName name="SizeOptions">'Options'!${'$'}A${'$'}2:${'$'}A${'$'}${sizeCount + 1}</definedName>
-            <definedName name="ColorCodeOptions">'Options'!${'$'}B${'$'}2:${'$'}B${'$'}${colorCount + 1}</definedName>
+            <definedName name="ColorNameOptions">'Options'!${'$'}B${'$'}2:${'$'}B${'$'}${colorCount + 1}</definedName>
+            <definedName name="ColorNameCodes">'Options'!${'$'}B${'$'}2:${'$'}C${'$'}${colorCount + 1}</definedName>
           </definedNames>
-          <calcPr calcId="191029"/>
+          <calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/>
         </workbook>
     """.trimIndent()
 
