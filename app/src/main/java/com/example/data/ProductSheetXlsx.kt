@@ -15,6 +15,7 @@ object ProductSheetXlsx {
     const val MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024
+    private const val MAX_COLOR_OPTIONS_ROW = 501
     private val headers = listOf(
         "barcode", "name", "description", "category", "quantity", "threshold",
         "purchase_price", "mrp", "discount_percentage", "product_code", "color_code",
@@ -28,7 +29,7 @@ object ProductSheetXlsx {
         ZipOutputStream(output).use { zip ->
             zip.addText("[Content_Types].xml", contentTypesXml)
             zip.addText("_rels/.rels", rootRelationshipsXml)
-            zip.addText("xl/workbook.xml", workbookXml(sizes.size, colors.size))
+            zip.addText("xl/workbook.xml", workbookXml(sizes.size))
             zip.addText("xl/_rels/workbook.xml.rels", workbookRelationshipsXml)
             zip.addText("xl/styles.xml", stylesXml)
             zip.addText("xl/worksheets/sheet1.xml", productsSheetXml())
@@ -44,7 +45,7 @@ object ProductSheetXlsx {
         ZipInputStream(ByteArrayInputStream(workbook)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                if (entry.name in setOf("xl/sharedStrings.xml", "xl/worksheets/sheet1.xml")) {
+                if (entry.name in setOf("xl/sharedStrings.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml")) {
                     val data = zip.readBounded(MAX_ENTRY_BYTES)
                     totalBytes += data.size
                     require(totalBytes <= MAX_ENTRY_BYTES) { "The Excel workbook is too large to import." }
@@ -56,15 +57,24 @@ object ProductSheetXlsx {
         val sheet = entries["xl/worksheets/sheet1.xml"]
             ?: throw IllegalArgumentException("This Excel workbook has no readable first worksheet.")
         val sharedStrings = entries["xl/sharedStrings.xml"]?.let(::readSharedStrings).orEmpty()
+        val colorCodesByName = entries["xl/worksheets/sheet2.xml"]
+            ?.let { readSheetRows(it, sharedStrings).drop(1) }
+            .orEmpty()
+            .mapNotNull { row ->
+                val name = row.getOrNull(1)?.trim().orEmpty()
+                val code = row.getOrNull(2)?.trim().orEmpty()
+                if (name.isBlank() || code.isBlank()) null else name.lowercase(Locale.ROOT) to code
+            }
+            .toMap()
         val rows = readSheetRows(sheet, sharedStrings)
             .filterNot { row -> row.all(String::isBlank) }
-            .withColorCodesFromNames()
+            .withColorCodesFromNames(colorCodesByName)
         require(rows.isNotEmpty()) { "The selected Excel worksheet is empty." }
         return rows.joinToString("\n") { row -> row.joinToString(",") { csvCell(it) } }
     }
 
-    /** Formula cells can arrive without cached values, so resolve built-in color names during import too. */
-    private fun List<List<String>>.withColorCodesFromNames(): List<List<String>> {
+    /** Formula cells can arrive without cached values, so resolve color names from the workbook options too. */
+    private fun List<List<String>>.withColorCodesFromNames(colorCodesByName: Map<String, String>): List<List<String>> {
         val header = firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } ?: return this
         val codeIndex = header.indexOf("color_code")
         val nameIndex = header.indexOf("color_name")
@@ -76,7 +86,10 @@ object ProductSheetXlsx {
             val requiredSize = maxOf(codeIndex, nameIndex) + 1
             while (values.size < requiredSize) values += ""
             if (values[codeIndex].isBlank()) {
-                ProductColorCatalog.codeForInput(values[nameIndex])?.let { values[codeIndex] = it }
+                val colorName = values[nameIndex].trim()
+                val code = colorCodesByName[colorName.lowercase(Locale.ROOT)]
+                    ?: ProductColorCatalog.codeForInput(colorName)
+                code?.let { values[codeIndex] = it }
             }
             values
         }
@@ -231,7 +244,7 @@ object ProductSheetXlsx {
 
     private fun optionsSheetXml(sizes: List<String>, colors: List<ProductColorOption>): String {
         val rows = buildString {
-            append("<row r=\"1\">${inlineCell(0, 1, "Sizes")} ${inlineCell(1, 1, "Color names")} ${inlineCell(2, 1, "Color codes")}</row>")
+            append("<row r=\"1\">${inlineCell(0, 1, "Sizes")} ${inlineCell(1, 1, "Color names")} ${inlineCell(2, 1, "Color codes")} ${inlineCell(3, 1, "Add a unique name and 1-4 character code in columns B and C below the list.")}</row>")
             val count = maxOf(sizes.size, colors.size)
             for (index in 0 until count) {
                 val excelRow = index + 2
@@ -244,7 +257,7 @@ object ProductSheetXlsx {
                 append("</row>")
             }
         }
-        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$rows</sheetData></worksheet>"""
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="2" width="24" customWidth="1"/><col min="3" max="3" width="16" customWidth="1"/><col min="4" max="4" width="58" customWidth="1"/></cols><sheetData>$rows</sheetData></worksheet>"""
     }
 
     private fun inlineCell(columnIndex: Int, row: Int, value: String): String {
@@ -270,15 +283,15 @@ object ProductSheetXlsx {
         .replace("\"", "&quot;")
         .replace("'", "&apos;")
 
-    private fun workbookXml(sizeCount: Int, colorCount: Int): String = """
+    private fun workbookXml(sizeCount: Int): String = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
           <bookViews><workbookView activeTab="0"/></bookViews>
-          <sheets><sheet name="Products" sheetId="1" r:id="rId1"/><sheet name="Options" sheetId="2" state="hidden" r:id="rId2"/></sheets>
+          <sheets><sheet name="Products" sheetId="1" r:id="rId1"/><sheet name="Options" sheetId="2" r:id="rId2"/></sheets>
           <definedNames>
             <definedName name="SizeOptions">'Options'!${'$'}A${'$'}2:${'$'}A${'$'}${sizeCount + 1}</definedName>
-            <definedName name="ColorNameOptions">'Options'!${'$'}B${'$'}2:${'$'}B${'$'}${colorCount + 1}</definedName>
-            <definedName name="ColorNameCodes">'Options'!${'$'}B${'$'}2:${'$'}C${'$'}${colorCount + 1}</definedName>
+            <definedName name="ColorNameOptions">OFFSET('Options'!${'$'}B${'$'}2,0,0,COUNTA('Options'!${'$'}B${'$'}2:${'$'}B${'$'}$MAX_COLOR_OPTIONS_ROW),1)</definedName>
+            <definedName name="ColorNameCodes">'Options'!${'$'}B${'$'}2:${'$'}C${'$'}$MAX_COLOR_OPTIONS_ROW</definedName>
           </definedNames>
           <calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/>
         </workbook>

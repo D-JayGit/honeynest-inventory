@@ -3177,7 +3177,7 @@ fun LedgerTab(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Bulk upload products", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "Download the Excel template (.xlsx) and fill it in Excel or another spreadsheet app. Choose a color name from its dropdown and the color code fills automatically. Standard sizes also have a dropdown; custom values are supported. You can also import CSV files.",
+                    "Download the Excel template (.xlsx) and fill it in Excel or another spreadsheet app. Choose a color name from its dropdown and the color code fills automatically. Add missing colors on the Options sheet using a unique name and 1-4 character code in columns B and C. Standard sizes also have a dropdown; custom sizes are supported. You can also import CSV files.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
