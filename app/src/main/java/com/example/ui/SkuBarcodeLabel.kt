@@ -261,7 +261,7 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
         .replace("'", "&apos;")
     fun cell(reference: String, value: String): String =
         "<c r=\"$reference\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${xmlText(value)}</t></is></c>"
-    val headers = listOf("Name", "Color", "Size", "MRP", "Barcode", "SKU", "Details")
+    val headers = listOf("Name", "Color", "Size", "Price", "Barcode", "SKU", "Details")
     val columns = listOf("A", "B", "C", "D", "E", "F", "G")
     workbook.write("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>".toByteArray(Charsets.UTF_8))
     workbook.write("<row r=\"1\">".toByteArray(Charsets.UTF_8))
