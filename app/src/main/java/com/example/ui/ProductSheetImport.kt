@@ -105,7 +105,7 @@ fun BulkProductSheetActions(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${parsed.products.size} valid products from ${parsed.rowCount} rows.")
                     Text("Rows with errors will be skipped. The app assigns a compact barcode after saving each product. Leave serial blank to auto-generate it, or enter 1–12 letters/numbers for a custom serial.")
-                    Text("The Excel template includes a color-name dropdown that fills the color code, plus size dropdowns including yearly ranges through 10 - 11 Years. To add a color, open the Options sheet and add a unique name and 1-4 character code in columns B and C below the existing list. Custom sizes can be up to 10 letters or numbers. For no size, choose Not applicable or enter NA.")
+                    Text("The Excel template includes a color-name dropdown that fills the color code. Size labels use M for months and Yr for years, including ranges through 30-36 M and 10 - 11 Yr. To add a color, open the Options sheet and add a unique name and 1-4 character code in columns B and C below the existing list. Custom sizes can be up to 10 letters or numbers. For no size, choose Not applicable or enter NA.")
                     if (parsed.errors.isNotEmpty()) {
                         Text("Skipped rows", fontWeight = FontWeight.SemiBold)
                         LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {

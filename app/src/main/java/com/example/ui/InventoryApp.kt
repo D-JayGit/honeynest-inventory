@@ -3214,7 +3214,7 @@ fun LedgerTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Size options: New Born; 0-3 Months; 3-6 Months; 6-9 Months; 9-12 Months; 12-18 Months; 18-24 Months; then yearly ranges from 1 - 2 Years through 10 - 11 Years; Not applicable for products without age-based sizing.",
+                    "Size options use M for months and Yr for years, from 0-3 M through 30-36 M and 1 - 2 Yr through 10 - 11 Yr; Not applicable is available for products without age-based sizing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

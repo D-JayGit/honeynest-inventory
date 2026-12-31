@@ -7,24 +7,25 @@ data class ProductSizeOption(val code: String, val label: String)
 object ProductSizeCatalog {
     val options = listOf(
         ProductSizeOption("NB", "New Born"),
-        ProductSizeOption("03M", "0-3 Months"),
-        ProductSizeOption("36M", "3-6 Months"),
-        ProductSizeOption("69M", "6-9 Months"),
-        ProductSizeOption("612M", "6-12 Months"),
-        ProductSizeOption("912M", "9-12 Months"),
-        ProductSizeOption("1218M", "12-18 Months"),
-        ProductSizeOption("1824M", "18-24 Months"),
-        ProductSizeOption("2430M", "24-30 Months"),
-        ProductSizeOption("12Y", "1 - 2 Years"),
-        ProductSizeOption("23Y", "2 - 3 Years"),
-        ProductSizeOption("34Y", "3 - 4 Years"),
-        ProductSizeOption("45Y", "4 - 5 Years"),
-        ProductSizeOption("56Y", "5 - 6 Years"),
-        ProductSizeOption("67Y", "6 - 7 Years"),
-        ProductSizeOption("78Y", "7 - 8 Years"),
-        ProductSizeOption("89Y", "8 - 9 Years"),
-        ProductSizeOption("910Y", "9 - 10 Years"),
-        ProductSizeOption("1011Y", "10 - 11 Years"),
+        ProductSizeOption("03M", "0-3 M"),
+        ProductSizeOption("36M", "3-6 M"),
+        ProductSizeOption("69M", "6-9 M"),
+        ProductSizeOption("612M", "6-12 M"),
+        ProductSizeOption("912M", "9-12 M"),
+        ProductSizeOption("1218M", "12-18 M"),
+        ProductSizeOption("1824M", "18-24 M"),
+        ProductSizeOption("2430M", "24-30 M"),
+        ProductSizeOption("3036M", "30-36 M"),
+        ProductSizeOption("12Y", "1 - 2 Yr"),
+        ProductSizeOption("23Y", "2 - 3 Yr"),
+        ProductSizeOption("34Y", "3 - 4 Yr"),
+        ProductSizeOption("45Y", "4 - 5 Yr"),
+        ProductSizeOption("56Y", "5 - 6 Yr"),
+        ProductSizeOption("67Y", "6 - 7 Yr"),
+        ProductSizeOption("78Y", "7 - 8 Yr"),
+        ProductSizeOption("89Y", "8 - 9 Yr"),
+        ProductSizeOption("910Y", "9 - 10 Yr"),
+        ProductSizeOption("1011Y", "10 - 11 Yr"),
         ProductSizeOption("NA", "Not applicable")
     )
 
@@ -33,22 +34,25 @@ object ProductSizeCatalog {
     fun displayLabel(sizeCode: String): String {
         val normalized = codeForInput(sizeCode) ?: sizeCode.trim().uppercase(Locale.ROOT)
         return byCode[normalized]?.label ?: when (normalized) {
-            "03" -> "0-3 Months"
-            "36" -> "3-6 Months"
-            "69" -> "6-9 Months"
-            "912" -> "9-12 Months"
-            "1218" -> "12-18 Months"
-            "1824" -> "18-24 Months"
-            "12" -> "1 - 2 Years"
-            "23" -> "2 - 3 Years"
-            "34" -> "3 - 4 Years"
-            "45" -> "4 - 5 Years"
-            "56" -> "5 - 6 Years"
-            "67" -> "6 - 7 Years"
-            "78" -> "7 - 8 Years"
-            "89" -> "8 - 9 Years"
-            "910" -> "9 - 10 Years"
-            "1011" -> "10 - 11 Years"
+            "03" -> "0-3 M"
+            "36" -> "3-6 M"
+            "69" -> "6-9 M"
+            "612" -> "6-12 M"
+            "912" -> "9-12 M"
+            "1218" -> "12-18 M"
+            "1824" -> "18-24 M"
+            "2430" -> "24-30 M"
+            "3036" -> "30-36 M"
+            "12" -> "1 - 2 Yr"
+            "23" -> "2 - 3 Yr"
+            "34" -> "3 - 4 Yr"
+            "45" -> "4 - 5 Yr"
+            "56" -> "5 - 6 Yr"
+            "67" -> "6 - 7 Yr"
+            "78" -> "7 - 8 Yr"
+            "89" -> "8 - 9 Yr"
+            "910" -> "9 - 10 Yr"
+            "1011" -> "10 - 11 Yr"
             else -> normalized
         }
     }
@@ -67,16 +71,17 @@ object ProductSizeCatalog {
             "1824", "1824M", "1824MONTH", "1824MONTHS" -> "1824M"
             "612", "612M", "612MONTH", "612MONTHS" -> "612M"
             "2430", "2430M", "2430MONTH", "2430MONTHS" -> "2430M"
-            "12", "12Y", "12YEAR", "12YEARS" -> "12Y"
-            "23", "23Y", "23YEAR", "23YEARS" -> "23Y"
-            "34", "34Y", "34YEAR", "34YEARS" -> "34Y"
-            "45", "45Y", "45YEAR", "45YEARS" -> "45Y"
-            "56", "56Y", "56YEAR", "56YEARS" -> "56Y"
-            "67", "67Y", "67YEAR", "67YEARS" -> "67Y"
-            "78", "78Y", "78YEAR", "78YEARS" -> "78Y"
-            "89", "89Y", "89YEAR", "89YEARS" -> "89Y"
-            "910", "910Y", "910YEAR", "910YEARS" -> "910Y"
-            "1011", "1011Y", "1011YEAR", "1011YEARS" -> "1011Y"
+            "3036", "3036M", "3036MONTH", "3036MONTHS" -> "3036M"
+            "12", "12Y", "12YR", "12YEAR", "12YEARS" -> "12Y"
+            "23", "23Y", "23YR", "23YEAR", "23YEARS" -> "23Y"
+            "34", "34Y", "34YR", "34YEAR", "34YEARS" -> "34Y"
+            "45", "45Y", "45YR", "45YEAR", "45YEARS" -> "45Y"
+            "56", "56Y", "56YR", "56YEAR", "56YEARS" -> "56Y"
+            "67", "67Y", "67YR", "67YEAR", "67YEARS" -> "67Y"
+            "78", "78Y", "78YR", "78YEAR", "78YEARS" -> "78Y"
+            "89", "89Y", "89YR", "89YEAR", "89YEARS" -> "89Y"
+            "910", "910Y", "910YR", "910YEAR", "910YEARS" -> "910Y"
+            "1011", "1011Y", "1011YR", "1011YEAR", "1011YEARS" -> "1011Y"
             else -> compact
         }
         return code.takeIf { it.matches(Regex("^[A-Z0-9]{1,10}$")) }
