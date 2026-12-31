@@ -692,6 +692,7 @@ private fun BillingSessionWithItems.salesSubtotal(): Double =
 
 private fun BillingSessionWithItems.salesDiscountAmount(): Double = when (session.discountType) {
     "AMOUNT" -> session.discountValue.coerceIn(0.0, salesSubtotal())
+    "FINAL_AMOUNT" -> (salesSubtotal() - session.discountValue).coerceIn(0.0, salesSubtotal())
     else -> salesSubtotal() * session.discountValue.coerceIn(0.0, 100.0) / 100.0
 }
 
@@ -3510,6 +3511,8 @@ fun PurchaseHistoryTab(completedSales: List<BillingSessionWithItems>) {
                             Text(
                                 "Discount " + if (sale.session.discountType == "AMOUNT") {
                                     "₹" + String.format(Locale.getDefault(), "%.2f", sale.session.discountValue)
+                                } else if (sale.session.discountType == "FINAL_AMOUNT") {
+                                    "final bill ₹" + String.format(Locale.getDefault(), "%.2f", sale.session.discountValue)
                                 } else {
                                     String.format(Locale.getDefault(), "%.2f", sale.session.discountValue) + "%"
                                 } + " · −₹" + String.format(Locale.getDefault(), "%.2f", sale.salesDiscountAmount()),
@@ -3583,8 +3586,8 @@ fun SalesTab(
     val finalAmountDiscountPercent = if (subtotal > 0.0) {
         ((subtotal - previewDiscount) / subtotal * 100.0).coerceIn(0.0, 100.0)
     } else 0.0
-    val appliedDiscountMode = if (discountMode == "FINAL_AMOUNT") "PERCENTAGE" else discountMode
-    val appliedDiscountValue = if (discountMode == "FINAL_AMOUNT") finalAmountDiscountPercent else previewDiscount
+    val appliedDiscountMode = discountMode
+    val appliedDiscountValue = previewDiscount
     val discountAmount = when (discountMode) {
         "AMOUNT" -> previewDiscount.coerceAtMost(subtotal)
         "FINAL_AMOUNT" -> (subtotal - previewDiscount).coerceAtLeast(0.0)
