@@ -3964,23 +3964,25 @@ fun SalesTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
-                                value = discountEntry,
-                                onValueChange = ::updateDiscountEntry,
-                                modifier = Modifier.weight(1f).testTag("billing_discount_value"),
-                                label = {
-                                    Text(when (discountMode) {
-                                        "AMOUNT" -> "Discount amount"
-                                        "FINAL_AMOUNT" -> "Final bill amount"
-                                        else -> "Discount (%)"
-                                    })
-                                },
-                                prefix = { if (discountMode != "PERCENTAGE") Text("₹") },
-                                suffix = { if (discountMode == "PERCENTAGE") Text("%") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
-                            )
+                            key(discountMode) {
+                                OutlinedTextField(
+                                    value = discountEntry,
+                                    onValueChange = ::updateDiscountEntry,
+                                    modifier = Modifier.weight(1f).testTag("billing_discount_value"),
+                                    label = {
+                                        Text(when (discountMode) {
+                                            "AMOUNT" -> "Discount amount"
+                                            "FINAL_AMOUNT" -> "Final bill amount"
+                                            else -> "Discount (%)"
+                                        })
+                                    },
+                                    prefix = { if (discountMode != "PERCENTAGE") Text("₹") },
+                                    suffix = { if (discountMode == "PERCENTAGE") Text("%") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
+                                )
+                            }
                             Button(
                                 onClick = {
                                     if (enteredDiscount == null || !discountIsValid) {
