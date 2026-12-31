@@ -10,9 +10,11 @@ object ProductSizeCatalog {
         ProductSizeOption("03M", "0-3 Months"),
         ProductSizeOption("36M", "3-6 Months"),
         ProductSizeOption("69M", "6-9 Months"),
+        ProductSizeOption("612M", "6-12 Months"),
         ProductSizeOption("912M", "9-12 Months"),
         ProductSizeOption("1218M", "12-18 Months"),
         ProductSizeOption("1824M", "18-24 Months"),
+        ProductSizeOption("2430M", "24-30 Months"),
         ProductSizeOption("12Y", "1 - 2 Years"),
         ProductSizeOption("23Y", "2 - 3 Years"),
         ProductSizeOption("34Y", "3 - 4 Years"),
@@ -63,6 +65,8 @@ object ProductSizeCatalog {
             "912", "912M", "912MONTH", "912MONTHS" -> "912M"
             "1218", "1218M", "1218MONTH", "1218MONTHS" -> "1218M"
             "1824", "1824M", "1824MONTH", "1824MONTHS" -> "1824M"
+            "612", "612M", "612MONTH", "612MONTHS" -> "612M"
+            "2430", "2430M", "2430MONTH", "2430MONTHS" -> "2430M"
             "12", "12Y", "12YEAR", "12YEARS" -> "12Y"
             "23", "23Y", "23YEAR", "23YEARS" -> "23Y"
             "34", "34Y", "34YEAR", "34YEARS" -> "34Y"
