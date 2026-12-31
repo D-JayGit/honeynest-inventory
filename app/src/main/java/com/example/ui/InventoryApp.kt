@@ -3576,7 +3576,7 @@ fun SalesTab(
     }
     val billItems = activeSession?.items.orEmpty()
     val subtotal = billItems.sumOf { it.unitPrice * it.quantity }
-    val enteredDiscount = discountEntry.toDoubleOrNull()
+    val enteredDiscount = discountEntry.toDoubleOrNull() ?: if (discountEntry.isBlank()) 0.0 else null
     val discountIsValid = enteredDiscount != null && enteredDiscount.isFinite() && enteredDiscount >= 0.0 && when (discountMode) {
         "AMOUNT" -> enteredDiscount <= subtotal
         "FINAL_AMOUNT" -> enteredDiscount <= subtotal
@@ -3630,7 +3630,7 @@ fun SalesTab(
             filtered.substring(0, decimalIndex).take(8) + "." +
                 filtered.substring(decimalIndex + 1).replace(".", "").take(2)
         }
-        if (discountEntry.toDoubleOrNull() == 0.0) clearDiscountIfNeeded()
+        if (discountEntry.isBlank() || discountEntry.toDoubleOrNull() == 0.0) clearDiscountIfNeeded()
     }
 
     LaunchedEffect(activeSession?.session?.id) {
