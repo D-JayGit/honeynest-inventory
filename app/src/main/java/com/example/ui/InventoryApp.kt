@@ -3584,20 +3584,54 @@ fun SalesTab(
     }
     val previewDiscount = if (discountIsValid) enteredDiscount!! else 0.0
     val finalAmountDiscountPercent = if (subtotal > 0.0) {
-        ((subtotal - previewDiscount) / subtotal * 100.0).coerceIn(0.0, 100.0)
+        if (discountMode == "FINAL_AMOUNT" && previewDiscount == 0.0) 0.0
+        else ((subtotal - previewDiscount) / subtotal * 100.0).coerceIn(0.0, 100.0)
     } else 0.0
     val appliedDiscountMode = discountMode
     val appliedDiscountValue = previewDiscount
     val discountAmount = when (discountMode) {
         "AMOUNT" -> previewDiscount.coerceAtMost(subtotal)
-        "FINAL_AMOUNT" -> (subtotal - previewDiscount).coerceAtLeast(0.0)
+        "FINAL_AMOUNT" -> if (previewDiscount == 0.0) 0.0 else (subtotal - previewDiscount).coerceAtLeast(0.0)
         else -> subtotal * previewDiscount / 100.0
     }
-    val total = if (discountMode == "FINAL_AMOUNT" && discountIsValid) previewDiscount else (subtotal - discountAmount).coerceAtLeast(0.0)
+    val total = if (discountMode == "FINAL_AMOUNT" && discountIsValid && previewDiscount > 0.0) {
+        previewDiscount
+    } else (subtotal - discountAmount).coerceAtLeast(0.0)
     val savedDiscountMode = activeSession?.session?.discountType ?: "PERCENTAGE"
     val savedDiscount = activeSession?.session?.discountValue ?: 0.0
-    val discountIsApplied = discountIsValid && appliedDiscountMode == savedDiscountMode && kotlin.math.abs(appliedDiscountValue - savedDiscount) < 0.000001
+    val discountIsApplied = discountIsValid && (
+        (appliedDiscountValue == 0.0 && savedDiscount == 0.0) ||
+            (appliedDiscountMode == savedDiscountMode && kotlin.math.abs(appliedDiscountValue - savedDiscount) < 0.000001)
+        )
     val quantitiesByItem = billItems.associate { it.itemId to it.quantity }
+
+    fun clearDiscountIfNeeded() {
+        val session = activeSession?.session ?: return
+        if (session.discountValue == 0.0 || isApplyingDiscount) return
+        isApplyingDiscount = true
+        onSetBillingSessionDiscount(session.id, "PERCENTAGE", 0.0) { error ->
+            isApplyingDiscount = false
+            message = error ?: "Discount removed."
+        }
+    }
+
+    fun selectDiscountMode(mode: String) {
+        if (discountMode == mode || isCheckingOut || isApplyingDiscount) return
+        discountMode = mode
+        discountEntry = "0"
+        message = null
+        clearDiscountIfNeeded()
+    }
+
+    fun updateDiscountEntry(value: String) {
+        val filtered = value.filter { it.isDigit() || it == '.' }
+        val decimalIndex = filtered.indexOf('.')
+        discountEntry = if (decimalIndex < 0) filtered.take(8) else {
+            filtered.substring(0, decimalIndex).take(8) + "." +
+                filtered.substring(decimalIndex + 1).replace(".", "").take(2)
+        }
+        if (discountEntry.toDoubleOrNull() == 0.0) clearDiscountIfNeeded()
+    }
 
     LaunchedEffect(activeSession?.session?.id) {
         discountMode = activeSession?.session?.discountType ?: "PERCENTAGE"
@@ -3908,21 +3942,21 @@ fun SalesTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = discountMode == "PERCENTAGE",
-                                onClick = { discountMode = "PERCENTAGE" },
+                                onClick = { selectDiscountMode("PERCENTAGE") },
                                 label = { Text("Percentage") },
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                             FilterChip(
                                 selected = discountMode == "AMOUNT",
-                                onClick = { discountMode = "AMOUNT" },
+                                onClick = { selectDiscountMode("AMOUNT") },
                                 label = { Text("Amount") },
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                             FilterChip(
                                 selected = discountMode == "FINAL_AMOUNT",
-                                onClick = { discountMode = "FINAL_AMOUNT" },
+                                onClick = { selectDiscountMode("FINAL_AMOUNT") },
                                 label = { Text("Final amount") },
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                         }
                         Row(
@@ -3932,14 +3966,7 @@ fun SalesTab(
                         ) {
                             OutlinedTextField(
                                 value = discountEntry,
-                                onValueChange = { input ->
-                                    val filtered = input.filter { it.isDigit() || it == '.' }
-                                    val decimalIndex = filtered.indexOf('.')
-                                    discountEntry = if (decimalIndex < 0) filtered.take(8) else {
-                                        filtered.substring(0, decimalIndex).take(8) + "." +
-                                            filtered.substring(decimalIndex + 1).replace(".", "").take(2)
-                                    }
-                                },
+                                onValueChange = ::updateDiscountEntry,
                                 modifier = Modifier.weight(1f).testTag("billing_discount_value"),
                                 label = {
                                     Text(when (discountMode) {
@@ -3952,7 +3979,7 @@ fun SalesTab(
                                 suffix = { if (discountMode == "PERCENTAGE") Text("%") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                             Button(
                                 onClick = {
@@ -3989,10 +4016,10 @@ fun SalesTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            if (!discountIsApplied) {
+                            if (!discountIsApplied && !isApplyingDiscount) {
                                 Text("Apply the discount before completing the bill.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
-                        } else if (!discountIsApplied) {
+                        } else if (!discountIsApplied && !isApplyingDiscount) {
                             Text("Apply the discount before completing the bill.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     }
