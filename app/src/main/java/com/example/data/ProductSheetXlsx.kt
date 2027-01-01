@@ -4,6 +4,7 @@ import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.TreeMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -14,20 +15,21 @@ object ProductSheetXlsx {
     const val MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024
+    private const val MAX_COLOR_OPTIONS_ROW = 501
     private val headers = listOf(
-        "barcode", "name", "description", "category", "quantity", "threshold",
+        "name", "description", "category", "quantity", "threshold",
         "purchase_price", "mrp", "discount_percentage", "product_code", "color_code",
         "color_name", "size", "serial"
     )
 
     fun createTemplate(): ByteArray {
         val sizes = ProductSizeCatalog.options.map { it.label }
-        val colors = ProductColorCatalog.options.map { it.code }
+        val colors = ProductColorCatalog.options
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
             zip.addText("[Content_Types].xml", contentTypesXml)
             zip.addText("_rels/.rels", rootRelationshipsXml)
-            zip.addText("xl/workbook.xml", workbookXml(sizes.size, colors.size))
+            zip.addText("xl/workbook.xml", workbookXml(sizes.size))
             zip.addText("xl/_rels/workbook.xml.rels", workbookRelationshipsXml)
             zip.addText("xl/styles.xml", stylesXml)
             zip.addText("xl/worksheets/sheet1.xml", productsSheetXml())
@@ -43,7 +45,7 @@ object ProductSheetXlsx {
         ZipInputStream(ByteArrayInputStream(workbook)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
-                if (entry.name in setOf("xl/sharedStrings.xml", "xl/worksheets/sheet1.xml")) {
+                if (entry.name in setOf("xl/sharedStrings.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml")) {
                     val data = zip.readBounded(MAX_ENTRY_BYTES)
                     totalBytes += data.size
                     require(totalBytes <= MAX_ENTRY_BYTES) { "The Excel workbook is too large to import." }
@@ -55,9 +57,42 @@ object ProductSheetXlsx {
         val sheet = entries["xl/worksheets/sheet1.xml"]
             ?: throw IllegalArgumentException("This Excel workbook has no readable first worksheet.")
         val sharedStrings = entries["xl/sharedStrings.xml"]?.let(::readSharedStrings).orEmpty()
-        val rows = readSheetRows(sheet, sharedStrings).filterNot { row -> row.all(String::isBlank) }
+        val colorCodesByName = entries["xl/worksheets/sheet2.xml"]
+            ?.let { readSheetRows(it, sharedStrings).drop(1) }
+            .orEmpty()
+            .mapNotNull { row ->
+                val name = row.getOrNull(1)?.trim().orEmpty()
+                val code = row.getOrNull(2)?.trim().orEmpty()
+                if (name.isBlank() || code.isBlank()) null else name.lowercase(Locale.ROOT) to code
+            }
+            .toMap()
+        val rows = readSheetRows(sheet, sharedStrings)
+            .filterNot { row -> row.all(String::isBlank) }
+            .withColorCodesFromNames(colorCodesByName)
         require(rows.isNotEmpty()) { "The selected Excel worksheet is empty." }
         return rows.joinToString("\n") { row -> row.joinToString(",") { csvCell(it) } }
+    }
+
+    /** Formula cells can arrive without cached values, so resolve color names from the workbook options too. */
+    private fun List<List<String>>.withColorCodesFromNames(colorCodesByName: Map<String, String>): List<List<String>> {
+        val header = firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } ?: return this
+        val codeIndex = header.indexOf("color_code")
+        val nameIndex = header.indexOf("color_name")
+        if (codeIndex < 0 || nameIndex < 0) return this
+
+        return mapIndexed { rowIndex, row ->
+            if (rowIndex == 0) return@mapIndexed row
+            val values = row.toMutableList()
+            val requiredSize = maxOf(codeIndex, nameIndex) + 1
+            while (values.size < requiredSize) values += ""
+            if (values[codeIndex].isBlank()) {
+                val colorName = values[nameIndex].trim()
+                val code = colorCodesByName[colorName.lowercase(Locale.ROOT)]
+                    ?: ProductColorCatalog.codeForInput(colorName)
+                code?.let { values[codeIndex] = it }
+            }
+            values
+        }
     }
 
     private fun readSharedStrings(xml: ByteArray): List<String> {
@@ -179,6 +214,10 @@ object ProductSheetXlsx {
 
     private fun productsSheetXml(): String {
         val headingCells = headers.mapIndexed { index, text -> inlineCell(index, 1, text) }.joinToString("")
+        val formulaRows = (2..501).joinToString("") { row ->
+            val formula = "IF(L$row=\"\",\"\",IFERROR(VLOOKUP(L$row,ColorNameCodes,2,FALSE),\"\"))"
+            "<row r=\"$row\"><c r=\"K$row\" t=\"str\"><f>$formula</f><v></v></c></row>"
+        }
         return """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
             <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -192,10 +231,10 @@ object ProductSheetXlsx {
                 <col min="10" max="13" width="18" customWidth="1"/>
                 <col min="14" max="14" width="18" customWidth="1" style="1"/>
               </cols>
-              <sheetData><row r="1">$headingCells</row></sheetData>
+              <sheetData><row r="1">$headingCells</row>$formulaRows</sheetData>
               <autoFilter ref="A1:N501"/>
               <dataValidations count="2">
-                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="K2:K501"><formula1>ColorCodeOptions</formula1></dataValidation>
+                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="L2:L501"><formula1>ColorNameOptions</formula1></dataValidation>
                 <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="M2:M501"><formula1>SizeOptions</formula1></dataValidation>
               </dataValidations>
               <pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>
@@ -203,19 +242,22 @@ object ProductSheetXlsx {
         """.trimIndent()
     }
 
-    private fun optionsSheetXml(sizes: List<String>, colors: List<String>): String {
+    private fun optionsSheetXml(sizes: List<String>, colors: List<ProductColorOption>): String {
         val rows = buildString {
-            append("<row r=\"1\">${inlineCell(0, 1, "Sizes")} ${inlineCell(1, 1, "Color codes")}</row>")
+            append("<row r=\"1\">${inlineCell(0, 1, "Sizes")} ${inlineCell(1, 1, "Color names")} ${inlineCell(2, 1, "Color codes")} ${inlineCell(3, 1, "Add a unique name and 1-4 character code in columns B and C below the list.")}</row>")
             val count = maxOf(sizes.size, colors.size)
             for (index in 0 until count) {
                 val excelRow = index + 2
                 append("<row r=\"$excelRow\">")
                 sizes.getOrNull(index)?.let { append(inlineCell(0, excelRow, it)) }
-                colors.getOrNull(index)?.let { append(inlineCell(1, excelRow, it)) }
+                colors.getOrNull(index)?.let {
+                    append(inlineCell(1, excelRow, it.label))
+                    append(inlineCell(2, excelRow, it.code))
+                }
                 append("</row>")
             }
         }
-        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$rows</sheetData></worksheet>"""
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="2" width="24" customWidth="1"/><col min="3" max="3" width="16" customWidth="1"/><col min="4" max="4" width="58" customWidth="1"/></cols><sheetData>$rows</sheetData></worksheet>"""
     }
 
     private fun inlineCell(columnIndex: Int, row: Int, value: String): String {
@@ -241,16 +283,17 @@ object ProductSheetXlsx {
         .replace("\"", "&quot;")
         .replace("'", "&apos;")
 
-    private fun workbookXml(sizeCount: Int, colorCount: Int): String = """
+    private fun workbookXml(sizeCount: Int): String = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
           <bookViews><workbookView activeTab="0"/></bookViews>
-          <sheets><sheet name="Products" sheetId="1" r:id="rId1"/><sheet name="Options" sheetId="2" state="hidden" r:id="rId2"/></sheets>
+          <sheets><sheet name="Products" sheetId="1" r:id="rId1"/><sheet name="Options" sheetId="2" r:id="rId2"/></sheets>
           <definedNames>
             <definedName name="SizeOptions">'Options'!${'$'}A${'$'}2:${'$'}A${'$'}${sizeCount + 1}</definedName>
-            <definedName name="ColorCodeOptions">'Options'!${'$'}B${'$'}2:${'$'}B${'$'}${colorCount + 1}</definedName>
+            <definedName name="ColorNameOptions">OFFSET('Options'!${'$'}B${'$'}2,0,0,COUNTA('Options'!${'$'}B${'$'}2:${'$'}B${'$'}$MAX_COLOR_OPTIONS_ROW),1)</definedName>
+            <definedName name="ColorNameCodes">'Options'!${'$'}B${'$'}2:${'$'}C${'$'}$MAX_COLOR_OPTIONS_ROW</definedName>
           </definedNames>
-          <calcPr calcId="191029"/>
+          <calcPr calcId="191029" fullCalcOnLoad="1" forceFullCalc="1"/>
         </workbook>
     """.trimIndent()
 

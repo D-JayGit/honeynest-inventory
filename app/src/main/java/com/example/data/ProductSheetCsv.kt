@@ -32,12 +32,6 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         return ProductSheetPreview(emptyList(), listOf("Missing required column: name."), records.size - 1)
     }
 
-    val barcodeIndex = headers.indexOf("barcode")
-    val existingBarcodes = existingItems
-        .map { it.barcode }
-        .map { it.trim().lowercase() }
-        .filter { it.isNotBlank() }
-        .toMutableSet()
     val existingSkus = existingItems
         .mapNotNull { it.sku?.trim()?.lowercase()?.takeIf(String::isNotBlank) }
         .toMutableSet()
@@ -50,7 +44,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             val index = headers.indexOf(column)
             return if (index >= 0) row.getOrNull(index)?.trim().orEmpty().ifBlank { default } else default
         }
-        fun parseInt(column: String, default: Int): Int? = value(column, default.toString()).toIntOrNull()
+        fun parseInt(column: String, default: Int): Int? = parseWholeNumber(value(column, default.toString()))
         fun parsePrice(column: String, default: Double): Double? = value(column, default.toString())
             .replace("₹", "")
             .replace("Rs.", "", ignoreCase = true)
@@ -59,7 +53,6 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             .toDoubleOrNull()
 
         val name = row.getOrNull(nameIndex)?.trim().orEmpty()
-        val barcode = if (barcodeIndex >= 0) row.getOrNull(barcodeIndex)?.trim().orEmpty() else ""
         val productCode = SkuGenerator.normalizeCode(value("product_code", "GN"))
         val colorCode = SkuGenerator.normalizeCode(value("color_code", "NA"))
         val sizeInput = value("size", value("size_code", "NA"))
@@ -92,9 +85,6 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         if (!validSerial) {
             rowErrors += "serial must contain 1–12 letters or numbers, or be blank to generate it automatically"
         }
-        if (barcode.isNotBlank() && barcode.lowercase() in existingBarcodes) {
-            rowErrors += "barcode is already used in inventory or repeated in this file"
-        }
         if (customSku != null && customSku.lowercase() in existingSkus) {
             rowErrors += "serial creates an SKU that is already used in inventory or repeated in this file"
         }
@@ -103,12 +93,11 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             errors += "Row $rowNumber: ${rowErrors.joinToString("; ")}."
             return@forEachIndexed
         }
-        if (barcode.isNotBlank()) existingBarcodes += barcode.lowercase()
         if (customSku != null) existingSkus += customSku.lowercase()
 
         val sellingPrice = listPrice!! * (1.0 - discount!! / 100.0)
         products += InventoryItem(
-            barcode = barcode,
+            barcode = "",
             name = name,
             description = value("description"),
             category = value("category"),
@@ -128,6 +117,11 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
 
     if (products.isEmpty() && errors.isEmpty()) errors += "No product rows were found below the header."
     return ProductSheetPreview(products, errors, records.size - 1)
+}
+
+private fun parseWholeNumber(value: String): Int? {
+    val number = value.trim().toBigDecimalOrNull() ?: return null
+    return runCatching { number.intValueExact() }.getOrNull()
 }
 
 private fun parseCsvRecords(csv: String): List<List<String>> {

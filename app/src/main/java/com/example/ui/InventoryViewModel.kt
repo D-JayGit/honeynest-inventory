@@ -280,14 +280,11 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     private fun InventoryItem.toBackendRequest(bootstrapSku: String? = null) = com.example.data.api.ProductWriteRequest(
-        barcode = barcode.ifBlank { generateCompactBarcode() }, name = name, description = description, category = category,
+        barcode = "", name = name, description = description, category = category,
         currentQuantity = currentQuantity, threshold = threshold, purchasePrice = purchasePrice,
         sellingPrice = sellingPrice, listPrice = listPrice, discountPercentage = discountPercentage,
         productCode = productCode, colorCode = colorCode, colorName = colorName, sizeCode = sizeCode, sku = sku ?: bootstrapSku
     )
-
-    private fun generateCompactBarcode(): String =
-        "HN-${UUID.randomUUID().toString().replace("-", "").take(12).uppercase(Locale.ROOT)}"
 
     private fun parseBackendTimestamp(value: String): Long {
         return try {

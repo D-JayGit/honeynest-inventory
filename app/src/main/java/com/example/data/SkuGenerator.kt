@@ -49,4 +49,15 @@ object SkuGenerator {
         require(serialCodePattern.matches(normalizeSerial(serial)))
         return "HN-${normalizeCode(productCode)}-${normalizeCode(colorCode)}-${normalizeCode(sizeCode)}-${normalizeSerial(serial)}"
     }
+
+    fun compactBarcode(productCode: String, itemId: Long): String {
+        require(itemId > 0)
+        val code = normalizeCode(productCode)
+            .filter { it in 'A'..'Z' || it in '0'..'9' }
+            .take(4)
+            .ifBlank { "GN" }
+        val encodedId = itemId.toString(36).uppercase(Locale.ROOT)
+        require(encodedId.length <= 8) { "Product id exceeds compact barcode capacity" }
+        return code + encodedId.padStart(8, '0')
+    }
 }

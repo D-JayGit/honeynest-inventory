@@ -242,13 +242,13 @@ interface InventoryDao {
             item.copy(
                 id = itemId,
                 sku = sku,
-                barcode = item.barcode.trim().ifBlank { sku }
+                barcode = SkuGenerator.compactBarcode(item.productCode, itemId)
             ).also { updateInventoryItem(it) }
         } else {
             val sku = item.sku ?: SkuGenerator.create(item.productCode, item.colorCode, item.sizeCode, item.id)
             item.copy(
                 sku = sku,
-                barcode = item.barcode.trim().ifBlank { sku }
+                barcode = SkuGenerator.compactBarcode(item.productCode, item.id)
             ).also { updateInventoryItem(it) }
         }
         transaction?.let {

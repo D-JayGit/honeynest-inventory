@@ -153,6 +153,19 @@ fun InventoryApp(viewModel: InventoryViewModel) {
         return
     }
     val items by viewModel.allItems.collectAsStateWithLifecycle()
+    val savedCustomColors = remember(items) {
+        items.mapNotNull { item ->
+            val code = item.colorCode.trim().uppercase(Locale.ROOT)
+            val name = item.colorName.trim()
+            val matchesStandard = ProductColorCatalog.options.any {
+                it.code.equals(code, ignoreCase = true) && it.label.equals(name, ignoreCase = true)
+            }
+            if (code.isNotBlank() && !code.equals("NA", ignoreCase = true) && name.isNotBlank() && !matchesStandard) {
+                ProductColorOption(code, name)
+            } else null
+        }.distinctBy { "${it.code}:${it.label.lowercase(Locale.ROOT)}" }
+            .sortedBy { it.label.lowercase(Locale.ROOT) }
+    }
     val transactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val lowStockList by viewModel.lowStockItems.collectAsStateWithLifecycle()
     val billingSessions by viewModel.openBillingSessions.collectAsStateWithLifecycle()
@@ -634,6 +647,7 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                 val apiState = viewModel.apiLookupState.collectAsStateWithLifecycle().value
                 AddEditProductDialog(
                     initialItem = initialItemToPass,
+                    savedCustomColors = savedCustomColors,
                     onDismiss = { 
                         showAddItemDialog = false 
                         viewModel.clearScannedState()
@@ -678,6 +692,7 @@ private fun BillingSessionWithItems.salesSubtotal(): Double =
 
 private fun BillingSessionWithItems.salesDiscountAmount(): Double = when (session.discountType) {
     "AMOUNT" -> session.discountValue.coerceIn(0.0, salesSubtotal())
+    "FINAL_AMOUNT" -> (salesSubtotal() - session.discountValue).coerceIn(0.0, salesSubtotal())
     else -> salesSubtotal() * session.discountValue.coerceIn(0.0, 100.0) / 100.0
 }
 
@@ -1822,6 +1837,7 @@ fun InventoryItemRow(
 @Composable
 fun CameraPreview(
     isScanning: Boolean,
+    validBarcodeValues: Set<String>,
     onBarcodeScanned: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1833,20 +1849,15 @@ fun CameraPreview(
     val missedBarcodeFrames = remember { AtomicInteger(0) }
     val lastBarcodeReportedAt = remember { AtomicLong(0L) }
     val latestIsScanning by rememberUpdatedState(isScanning)
+    val latestValidBarcodeValues by rememberUpdatedState(
+        validBarcodeValues.mapTo(mutableSetOf()) { it.trim().uppercase(Locale.ROOT) }
+    )
     val latestOnBarcodeScanned by rememberUpdatedState(onBarcodeScanned)
     val barcodeScanner = remember {
         BarcodeScanning.getClient(
             BarcodeScannerOptions.Builder()
                 .setBarcodeFormats(
-                    Barcode.FORMAT_EAN_13,
-                    Barcode.FORMAT_EAN_8,
-                    Barcode.FORMAT_UPC_A,
-                    Barcode.FORMAT_UPC_E,
-                    Barcode.FORMAT_CODE_128,
-                    Barcode.FORMAT_CODE_39,
-                    Barcode.FORMAT_CODE_93,
-                    Barcode.FORMAT_ITF,
-                    Barcode.FORMAT_QR_CODE
+                    Barcode.FORMAT_CODE_128
                 )
                 .build()
         )
@@ -1889,7 +1900,11 @@ fun CameraPreview(
                                 )
                                     barcodeScanner.process(inputImage)
                                     .addOnSuccessListener { barcodes ->
-                                        val barcode = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }
+                                        val barcode = barcodes.firstOrNull { candidate ->
+                                            val value = candidate.rawValue?.trim()
+                                            !value.isNullOrBlank() &&
+                                                value.uppercase(Locale.ROOT) in latestValidBarcodeValues
+                                        }
                                         val rawValue = barcode?.rawValue
                                         if (rawValue != null) {
                                             missedBarcodeFrames.set(0)
@@ -2559,6 +2574,7 @@ fun AuditAndAlertsTab(
 @Composable
 fun AddEditProductDialog(
     initialItem: InventoryItem?,
+    savedCustomColors: List<ProductColorOption> = emptyList(),
     onDismiss: () -> Unit,
     lookupState: ApiLookupState = ApiLookupState.Idle,
     onSave: (
@@ -2579,6 +2595,10 @@ fun AddEditProductDialog(
     ) -> Unit
 ) {
 	val isCreating = initialItem == null || initialItem.id == 0L
+    val availableColors = remember(savedCustomColors) {
+        (ProductColorCatalog.options + savedCustomColors)
+            .distinctBy { "${it.code.uppercase(Locale.ROOT)}:${it.label.lowercase(Locale.ROOT)}" }
+    }
     // Reset or update state when initialItem changes (crucial for prefill to reflect instantly in the state!)
     var name by remember(initialItem) { mutableStateOf(initialItem?.name ?: "") }
     var barcode by remember(initialItem) { mutableStateOf(initialItem?.barcode ?: "") }
@@ -2586,8 +2606,14 @@ fun AddEditProductDialog(
     var productCode by remember(initialItem) { mutableStateOf(if (initialItem == null) "" else initialItem.productCode) }
     var colorCode by remember(initialItem) { mutableStateOf(initialItem?.colorCode ?: "NA") }
     var colorName by remember(initialItem) { mutableStateOf(initialItem?.colorName ?: "") }
-    var customColor by remember(initialItem) {
-        mutableStateOf(initialItem != null && initialItem.colorCode != "NA" && ProductColorCatalog.options.none { it.code == initialItem.colorCode })
+    var customColor by remember(initialItem, availableColors) {
+        mutableStateOf(
+            initialItem != null && !initialItem.colorCode.equals("NA", ignoreCase = true) &&
+                availableColors.none {
+                    it.code.equals(initialItem.colorCode, ignoreCase = true) &&
+                        (initialItem.colorName.isBlank() || it.label.equals(initialItem.colorName, ignoreCase = true))
+                }
+        )
     }
     var sizeCode by remember(initialItem) { mutableStateOf(initialItem?.sizeCode ?: "NA") }
     var colorMenuExpanded by remember(initialItem) { mutableStateOf(false) }
@@ -2715,12 +2741,13 @@ fun AddEditProductDialog(
                 // Input fields
                 OutlinedTextField(
                     value = barcode,
-                    onValueChange = { barcode = it },
-                    label = { Text("Existing Barcode / GTIN (optional)") },
+                    onValueChange = {},
+                    label = { Text("Barcode (assigned automatically after save)") },
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_barcode"),
+                    readOnly = true,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
                 )
@@ -2767,7 +2794,12 @@ fun AddEditProductDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             OutlinedTextField(
-                                value = if (customColor) colorName.ifBlank { "Custom color" } else ProductColorCatalog.displayLabel(colorCode, colorName),
+                                value = if (customColor) colorName.ifBlank { "Custom color" } else {
+                                    availableColors.firstOrNull {
+                                        it.code.equals(colorCode, ignoreCase = true) &&
+                                            (colorName.isBlank() || it.label.equals(colorName, ignoreCase = true))
+                                    }?.label ?: ProductColorCatalog.displayLabel(colorCode, colorName)
+                                },
                                 onValueChange = {},
                                 label = { Text("Color") },
                                 modifier = Modifier.fillMaxWidth().menuAnchor().testTag("input_color_code"),
@@ -2779,7 +2811,7 @@ fun AddEditProductDialog(
                                 expanded = colorMenuExpanded,
                                 onDismissRequest = { colorMenuExpanded = false }
                             ) {
-                                ProductColorCatalog.options.forEach { option ->
+                                availableColors.forEach { option ->
                                     DropdownMenuItem(
                                         text = { Text(option.label) },
                                         onClick = {
@@ -3177,12 +3209,12 @@ fun LedgerTab(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Bulk upload products", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "Download the Excel template (.xlsx) and fill it in Excel or another spreadsheet app. Use the built-in dropdowns for standard colors and sizes, or type custom values. You can also import CSV files.",
+                    "Download the Excel template (.xlsx) and fill it in Excel or another spreadsheet app. Choose a color name from its dropdown and the color code fills automatically. Add missing colors on the Options sheet using a unique name and 1-4 character code in columns B and C. Standard sizes also have a dropdown; custom sizes are supported. You can also import CSV files.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Size options: New Born; 0-3 Months; 3-6 Months; 6-9 Months; 9-12 Months; 12-18 Months; 18-24 Months; 1 - 2 Years; 2 - 3 Years; Not applicable for products without age-based sizing.",
+                    "Size options use M for months and Yr for years, from 0-3 M through 30-36 M and 1 - 2 Yr through 10 - 11 Yr; Not applicable is available for products without age-based sizing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3479,6 +3511,8 @@ fun PurchaseHistoryTab(completedSales: List<BillingSessionWithItems>) {
                             Text(
                                 "Discount " + if (sale.session.discountType == "AMOUNT") {
                                     "₹" + String.format(Locale.getDefault(), "%.2f", sale.session.discountValue)
+                                } else if (sale.session.discountType == "FINAL_AMOUNT") {
+                                    "final bill ₹" + String.format(Locale.getDefault(), "%.2f", sale.session.discountValue)
                                 } else {
                                     String.format(Locale.getDefault(), "%.2f", sale.session.discountValue) + "%"
                                 } + " · −₹" + String.format(Locale.getDefault(), "%.2f", sale.salesDiscountAmount()),
@@ -3534,9 +3568,15 @@ fun SalesTab(
 
     val activeSession = billingSessions.firstOrNull { it.session.id == activeBillingSessionId }
         ?: billingSessions.firstOrNull()
+    val validBarcodeValues = remember(items) {
+        items.flatMap { item -> listOf(item.barcode, item.sku.orEmpty()) }
+            .map { it.trim().uppercase(Locale.ROOT) }
+            .filter(String::isNotBlank)
+            .toSet()
+    }
     val billItems = activeSession?.items.orEmpty()
     val subtotal = billItems.sumOf { it.unitPrice * it.quantity }
-    val enteredDiscount = discountEntry.toDoubleOrNull()
+    val enteredDiscount = discountEntry.toDoubleOrNull() ?: if (discountEntry.isBlank()) 0.0 else null
     val discountIsValid = enteredDiscount != null && enteredDiscount.isFinite() && enteredDiscount >= 0.0 && when (discountMode) {
         "AMOUNT" -> enteredDiscount <= subtotal
         "FINAL_AMOUNT" -> enteredDiscount <= subtotal
@@ -3544,20 +3584,54 @@ fun SalesTab(
     }
     val previewDiscount = if (discountIsValid) enteredDiscount!! else 0.0
     val finalAmountDiscountPercent = if (subtotal > 0.0) {
-        ((subtotal - previewDiscount) / subtotal * 100.0).coerceIn(0.0, 100.0)
+        if (discountMode == "FINAL_AMOUNT" && previewDiscount == 0.0) 0.0
+        else ((subtotal - previewDiscount) / subtotal * 100.0).coerceIn(0.0, 100.0)
     } else 0.0
-    val appliedDiscountMode = if (discountMode == "FINAL_AMOUNT") "PERCENTAGE" else discountMode
-    val appliedDiscountValue = if (discountMode == "FINAL_AMOUNT") finalAmountDiscountPercent else previewDiscount
+    val appliedDiscountMode = discountMode
+    val appliedDiscountValue = previewDiscount
     val discountAmount = when (discountMode) {
         "AMOUNT" -> previewDiscount.coerceAtMost(subtotal)
-        "FINAL_AMOUNT" -> (subtotal - previewDiscount).coerceAtLeast(0.0)
+        "FINAL_AMOUNT" -> if (previewDiscount == 0.0) 0.0 else (subtotal - previewDiscount).coerceAtLeast(0.0)
         else -> subtotal * previewDiscount / 100.0
     }
-    val total = if (discountMode == "FINAL_AMOUNT" && discountIsValid) previewDiscount else (subtotal - discountAmount).coerceAtLeast(0.0)
+    val total = if (discountMode == "FINAL_AMOUNT" && discountIsValid && previewDiscount > 0.0) {
+        previewDiscount
+    } else (subtotal - discountAmount).coerceAtLeast(0.0)
     val savedDiscountMode = activeSession?.session?.discountType ?: "PERCENTAGE"
     val savedDiscount = activeSession?.session?.discountValue ?: 0.0
-    val discountIsApplied = discountIsValid && appliedDiscountMode == savedDiscountMode && kotlin.math.abs(appliedDiscountValue - savedDiscount) < 0.000001
+    val discountIsApplied = discountIsValid && (
+        (appliedDiscountValue == 0.0 && savedDiscount == 0.0) ||
+            (appliedDiscountMode == savedDiscountMode && kotlin.math.abs(appliedDiscountValue - savedDiscount) < 0.000001)
+        )
     val quantitiesByItem = billItems.associate { it.itemId to it.quantity }
+
+    fun clearDiscountIfNeeded() {
+        val session = activeSession?.session ?: return
+        if (session.discountValue == 0.0 || isApplyingDiscount) return
+        isApplyingDiscount = true
+        onSetBillingSessionDiscount(session.id, "PERCENTAGE", 0.0) { error ->
+            isApplyingDiscount = false
+            message = error ?: "Discount removed."
+        }
+    }
+
+    fun selectDiscountMode(mode: String) {
+        if (discountMode == mode || isCheckingOut || isApplyingDiscount) return
+        discountMode = mode
+        discountEntry = "0"
+        message = null
+        clearDiscountIfNeeded()
+    }
+
+    fun updateDiscountEntry(value: String) {
+        val filtered = value.filter { it.isDigit() || it == '.' }
+        val decimalIndex = filtered.indexOf('.')
+        discountEntry = if (decimalIndex < 0) filtered.take(8) else {
+            filtered.substring(0, decimalIndex).take(8) + "." +
+                filtered.substring(decimalIndex + 1).replace(".", "").take(2)
+        }
+        if (discountEntry.isBlank() || discountEntry.toDoubleOrNull() == 0.0) clearDiscountIfNeeded()
+    }
 
     LaunchedEffect(activeSession?.session?.id) {
         discountMode = activeSession?.session?.discountType ?: "PERCENTAGE"
@@ -3731,6 +3805,7 @@ fun SalesTab(
                             Box(Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black)) {
                                 CameraPreview(
                                     isScanning = cameraScanning,
+                                    validBarcodeValues = validBarcodeValues,
                                     onBarcodeScanned = { code ->
                                         barcodeEntry = code
                                         addBarcodeToBill(code, scanned = true)
@@ -3867,21 +3942,21 @@ fun SalesTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = discountMode == "PERCENTAGE",
-                                onClick = { discountMode = "PERCENTAGE" },
+                                onClick = { selectDiscountMode("PERCENTAGE") },
                                 label = { Text("Percentage") },
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                             FilterChip(
                                 selected = discountMode == "AMOUNT",
-                                onClick = { discountMode = "AMOUNT" },
+                                onClick = { selectDiscountMode("AMOUNT") },
                                 label = { Text("Amount") },
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                             FilterChip(
                                 selected = discountMode == "FINAL_AMOUNT",
-                                onClick = { discountMode = "FINAL_AMOUNT" },
+                                onClick = { selectDiscountMode("FINAL_AMOUNT") },
                                 label = { Text("Final amount") },
-                                enabled = activeSession != null && !isCheckingOut
+                                enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
                             )
                         }
                         Row(
@@ -3889,30 +3964,25 @@ fun SalesTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
-                                value = discountEntry,
-                                onValueChange = { input ->
-                                    val filtered = input.filter { it.isDigit() || it == '.' }
-                                    val decimalIndex = filtered.indexOf('.')
-                                    discountEntry = if (decimalIndex < 0) filtered.take(8) else {
-                                        filtered.substring(0, decimalIndex).take(8) + "." +
-                                            filtered.substring(decimalIndex + 1).replace(".", "").take(2)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f).testTag("billing_discount_value"),
-                                label = {
-                                    Text(when (discountMode) {
-                                        "AMOUNT" -> "Discount amount"
-                                        "FINAL_AMOUNT" -> "Final bill amount"
-                                        else -> "Discount (%)"
-                                    })
-                                },
-                                prefix = { if (discountMode != "PERCENTAGE") Text("₹") },
-                                suffix = { if (discountMode == "PERCENTAGE") Text("%") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                enabled = activeSession != null && !isCheckingOut
-                            )
+                            key(discountMode) {
+                                OutlinedTextField(
+                                    value = discountEntry,
+                                    onValueChange = ::updateDiscountEntry,
+                                    modifier = Modifier.weight(1f).testTag("billing_discount_value"),
+                                    label = {
+                                        Text(when (discountMode) {
+                                            "AMOUNT" -> "Discount amount"
+                                            "FINAL_AMOUNT" -> "Final bill amount"
+                                            else -> "Discount (%)"
+                                        })
+                                    },
+                                    prefix = { if (discountMode != "PERCENTAGE") Text("₹") },
+                                    suffix = { if (discountMode == "PERCENTAGE") Text("%") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    enabled = activeSession != null && !isCheckingOut && !isApplyingDiscount
+                                )
+                            }
                             Button(
                                 onClick = {
                                     if (enteredDiscount == null || !discountIsValid) {
@@ -3948,10 +4018,10 @@ fun SalesTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            if (!discountIsApplied) {
+                            if (!discountIsApplied && !isApplyingDiscount) {
                                 Text("Apply the discount before completing the bill.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
-                        } else if (!discountIsApplied) {
+                        } else if (!discountIsApplied && !isApplyingDiscount) {
                             Text("Apply the discount before completing the bill.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     }
