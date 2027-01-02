@@ -215,8 +215,8 @@ object ProductSheetXlsx {
     private fun productsSheetXml(): String {
         val headingCells = headers.mapIndexed { index, text -> inlineCell(index, 1, text) }.joinToString("")
         val formulaRows = (2..501).joinToString("") { row ->
-            val formula = "IF(L$row=\"\",\"\",IFERROR(VLOOKUP(L$row,ColorNameCodes,2,FALSE),\"\"))"
-            "<row r=\"$row\"><c r=\"K$row\" t=\"str\"><f>$formula</f><v></v></c></row>"
+            val formula = "IF(K$row=\"\",\"\",IFERROR(VLOOKUP(K$row,ColorNameCodes,2,FALSE),\"\"))"
+            "<row r=\"$row\"><c r=\"J$row\" t=\"str\"><f>$formula</f><v></v></c></row>"
         }
         return """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -234,8 +234,8 @@ object ProductSheetXlsx {
               <sheetData><row r="1">$headingCells</row>$formulaRows</sheetData>
               <autoFilter ref="A1:N501"/>
               <dataValidations count="2">
-                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="L2:L501"><formula1>ColorNameOptions</formula1></dataValidation>
-                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="M2:M501"><formula1>SizeOptions</formula1></dataValidation>
+                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="K2:K501"><formula1>ColorNameOptions</formula1></dataValidation>
+                <dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="L2:L501"><formula1>SizeOptions</formula1></dataValidation>
               </dataValidations>
               <pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>
             </worksheet>
