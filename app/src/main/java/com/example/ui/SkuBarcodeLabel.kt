@@ -91,6 +91,7 @@ fun SkuBarcodeLabelDialog(item: InventoryItem, onDismiss: () -> Unit) {
                 Text("Color: ${ProductColorCatalog.displayLabel(item.colorCode, item.colorName)}")
                 Text("Size: ${ProductSizeCatalog.displayLabel(item.sizeCode)}")
                 Text("MRP: ₹" + String.format(Locale.getDefault(), "%.2f", labelMrp(item)))
+                Text("Selling price: ₹" + String.format(Locale.getDefault(), "%.2f", item.sellingPrice))
                 Text("Barcode data: ${flashLabelBarcodeValue(item)}", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = copies,
@@ -261,8 +262,8 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
         .replace("'", "&apos;")
     fun cell(reference: String, value: String): String =
         "<c r=\"$reference\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${xmlText(value)}</t></is></c>"
-    val headers = listOf("Name", "Color", "Size", "Price", "Barcode", "SKU", "Details")
-    val columns = listOf("A", "B", "C", "D", "E", "F", "G")
+    val headers = listOf("Name", "Color", "Size", "MRP", "Selling Price", "Barcode", "SKU", "Details")
+    val columns = listOf("A", "B", "C", "D", "E", "F", "G", "H")
     workbook.write("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>".toByteArray(Charsets.UTF_8))
     workbook.write("<row r=\"1\">".toByteArray(Charsets.UTF_8))
     headers.forEachIndexed { index, header -> workbook.write(cell("${columns[index]}1", header).toByteArray(Charsets.UTF_8)) }
@@ -275,6 +276,7 @@ private fun writeFlashLabelWorkbook(output: OutputStream, labelQuantities: List<
             ProductColorCatalog.displayLabel(item.colorCode, item.colorName).takeUnless { item.colorCode.equals("NA", true) }.orEmpty(),
             ProductSizeCatalog.displayLabel(item.sizeCode).takeUnless { item.sizeCode.equals("NA", true) }.orEmpty(),
             String.format(Locale.US, if (labelMrp(item) % 1.0 == 0.0) "%.0f" else "%.2f", labelMrp(item)),
+            String.format(Locale.US, if (item.sellingPrice % 1.0 == 0.0) "%.0f" else "%.2f", item.sellingPrice),
             flashLabelBarcodeValue(item),
             item.sku.orEmpty(),
             item.description
