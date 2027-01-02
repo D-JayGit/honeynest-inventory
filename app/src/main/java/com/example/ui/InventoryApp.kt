@@ -653,7 +653,7 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                         viewModel.clearScannedState()
                     },
                     lookupState = apiState,
-                    onSave = { barcode, serialCode, productCode, colorCode, colorName, sizeCode, name, desc, cat, qty, threshold, buyPrice, priceList, discPct ->
+                    onSave = { barcode, serialCode, productCode, colorCode, colorName, sizeCode, name, desc, cat, qty, threshold, buyPrice, priceList, discPct, sellingPrice ->
                         viewModel.addOrUpdateItem(
                             id = editItemTarget?.id ?: 0,
                             barcode = barcode,
@@ -670,6 +670,7 @@ fun InventoryApp(viewModel: InventoryViewModel) {
                             purchasePrice = buyPrice,
                             listPrice = priceList,
                             discountPercentage = discPct,
+                            sellingPrice = sellingPrice,
                             onComplete = {
                                 showAddItemDialog = false
                                 viewModel.clearScannedState()
@@ -2591,7 +2592,8 @@ fun AddEditProductDialog(
         threshold: Int,
         buyPrice: Double,
         priceList: Double,
-        discPct: Double
+        discPct: Double,
+        sellingPrice: Double
     ) -> Unit
 ) {
 	val isCreating = initialItem == null || initialItem.id == 0L
@@ -2627,13 +2629,29 @@ fun AddEditProductDialog(
     var buyPriceStr by remember(initialItem) { mutableStateOf(initialItem?.purchasePrice?.toString() ?: "1.50") }
     var listPriceStr by remember(initialItem) { mutableStateOf(initialItem?.listPrice?.toString() ?: "3.00") }
     var discountStr by remember(initialItem) { mutableStateOf(initialItem?.discountPercentage?.toString() ?: "0.0") }
+    var pricingMode by remember(initialItem) {
+        mutableStateOf(if ((initialItem?.discountPercentage ?: 0.0) > 0.0) "PERCENTAGE" else "DIRECT")
+    }
+    var directSellingPriceStr by remember(initialItem) {
+        mutableStateOf(initialItem?.sellingPrice?.toString() ?: initialItem?.listPrice?.toString() ?: "3.00")
+    }
 
-    // Selling rate calculated label helper
-    val computedSellingPrice = remember(listPriceStr, discountStr) {
+    val computedSellingPrice = remember(listPriceStr, discountStr, directSellingPriceStr, pricingMode) {
         val lp = listPriceStr.toDoubleOrNull() ?: 0.0
         val dp = discountStr.toDoubleOrNull() ?: 0.0
-        if (dp > 0.0) lp * (1.0 - dp / 100.0) else lp
+        if (pricingMode == "DIRECT") directSellingPriceStr.toDoubleOrNull() ?: 0.0
+        else if (dp > 0.0) lp * (1.0 - dp / 100.0) else lp
     }
+    val effectiveDiscountPercentage = remember(listPriceStr, discountStr, directSellingPriceStr, pricingMode) {
+        val lp = listPriceStr.toDoubleOrNull() ?: 0.0
+        if (pricingMode == "DIRECT") {
+            if (lp > 0.0) ((lp - (directSellingPriceStr.toDoubleOrNull() ?: 0.0)) / lp * 100.0).coerceIn(0.0, 100.0) else 0.0
+        } else discountStr.toDoubleOrNull() ?: 0.0
+    }
+    val pricingIsValid = listPriceStr.toDoubleOrNull()?.let { mrp ->
+        mrp.isFinite() && mrp >= 0.0 && computedSellingPrice.isFinite() && computedSellingPrice >= 0.0 &&
+            computedSellingPrice <= mrp && effectiveDiscountPercentage.isFinite() && effectiveDiscountPercentage in 0.0..100.0
+    } == true
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -2981,17 +2999,39 @@ fun AddEditProductDialog(
                     )
                 }
 
-                // Discount Input
-                OutlinedTextField(
-                    value = discountStr,
-                    onValueChange = { discountStr = it },
-                    label = { Text("Selling Discount (%)") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("input_discount"),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-                )
+                Text("Set selling price by", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = pricingMode == "PERCENTAGE",
+                        onClick = { pricingMode = "PERCENTAGE" },
+                        label = { Text("Discount %") }
+                    )
+                    FilterChip(
+                        selected = pricingMode == "DIRECT",
+                        onClick = { pricingMode = "DIRECT" },
+                        label = { Text("Direct selling price") }
+                    )
+                }
+                if (pricingMode == "PERCENTAGE") {
+                    OutlinedTextField(
+                        value = discountStr,
+                        onValueChange = { discountStr = it },
+                        label = { Text("Selling Discount (%)") },
+                        modifier = Modifier.fillMaxWidth().testTag("input_discount"),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = directSellingPriceStr,
+                        onValueChange = { directSellingPriceStr = it },
+                        label = { Text("Selling Price") },
+                        supportingText = { Text("Must be no greater than MRP.") },
+                        modifier = Modifier.fillMaxWidth().testTag("input_selling_price"),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                    )
+                }
 
                 // Computed Output Card
                 Card(
@@ -3004,7 +3044,7 @@ fun AddEditProductDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Calculated Selling Price:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Selling Price:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Text(
                             text = "${String.format(Locale.getDefault(), "%.2f", computedSellingPrice)}",
                             fontWeight = FontWeight.Bold,
@@ -3026,7 +3066,7 @@ fun AddEditProductDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-					 enabled = name.isNotBlank() && SkuGenerator.isValidComponents(productCode, colorCode, sizeCode) && SkuGenerator.isValidOptionalSerial(serialCode) && (!customColor || colorName.isNotBlank()),
+					 enabled = name.isNotBlank() && pricingIsValid && SkuGenerator.isValidComponents(productCode, colorCode, sizeCode) && SkuGenerator.isValidOptionalSerial(serialCode) && (!customColor || colorName.isNotBlank()),
                         onClick = {
 						onSave(
 								barcode,
@@ -3043,7 +3083,8 @@ fun AddEditProductDialog(
                                     thresholdStr.toIntOrNull() ?: 5,
                                     buyPriceStr.toDoubleOrNull() ?: 0.0,
                                     listPriceStr.toDoubleOrNull() ?: 0.0,
-                                    discountStr.toDoubleOrNull() ?: 0.0
+                                    effectiveDiscountPercentage,
+                                    computedSellingPrice
                                 )
                             
                         },

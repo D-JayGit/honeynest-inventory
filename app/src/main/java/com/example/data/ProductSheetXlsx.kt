@@ -19,7 +19,7 @@ object ProductSheetXlsx {
     private val headers = listOf(
         "name", "description", "category", "quantity", "threshold",
         "purchase_price", "mrp", "discount_percentage", "product_code", "color_code",
-        "color_name", "size", "serial"
+        "color_name", "size", "serial", "selling_price"
     )
 
     fun createTemplate(): ByteArray {

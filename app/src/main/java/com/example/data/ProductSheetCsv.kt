@@ -21,6 +21,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         when (header.trim().lowercase().replace(' ', '_')) {
             "product_name" -> "name"
             "mrp" -> "list_price"
+            "sale_price", "selling_rate" -> "selling_price"
             "stock", "initial_stock" -> "quantity"
             "size_code", "age_size", "size_label" -> "size"
             "serial_code", "serial_number", "alphanumeric_serial" -> "serial"
@@ -68,6 +69,8 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         val purchasePrice = parsePrice("purchase_price", 0.0)
         val listPrice = parsePrice("list_price", 0.0)
         val discount = parsePrice("discount_percentage", 0.0)
+        val sellingPriceInput = value("selling_price")
+        val directSellingPrice = if (sellingPriceInput.isBlank()) null else parsePrice("selling_price", 0.0)
 
         val rowErrors = mutableListOf<String>()
         if (name.isBlank()) rowErrors += "product name is blank"
@@ -76,6 +79,12 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         if (purchasePrice == null || !purchasePrice.isFinite() || purchasePrice < 0.0) rowErrors += "purchase_price must be a non-negative number"
         if (listPrice == null || !listPrice.isFinite() || listPrice < 0.0) rowErrors += "mrp must be a non-negative number"
         if (discount == null || !discount.isFinite() || discount !in 0.0..100.0) rowErrors += "discount_percentage must be from 0 to 100"
+        if (sellingPriceInput.isNotBlank() && (directSellingPrice == null || !directSellingPrice.isFinite() || directSellingPrice < 0.0)) {
+            rowErrors += "selling_price must be a non-negative number"
+        }
+        if (directSellingPrice != null && listPrice != null && directSellingPrice > listPrice) {
+            rowErrors += "selling_price cannot be greater than mrp"
+        }
         if (!ProductColorCatalog.isKnownCode(colorCode) && value("color_name").isBlank()) {
             rowErrors += "custom colors need a color_name"
         }
@@ -95,7 +104,10 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
         }
         if (customSku != null) existingSkus += customSku.lowercase()
 
-        val sellingPrice = listPrice!! * (1.0 - discount!! / 100.0)
+        val sellingPrice = directSellingPrice ?: listPrice!! * (1.0 - discount!! / 100.0)
+        val effectiveDiscount = if (directSellingPrice != null && listPrice!! > 0.0) {
+            ((listPrice - directSellingPrice) / listPrice * 100.0).coerceIn(0.0, 100.0)
+        } else discount!!
         products += InventoryItem(
             barcode = "",
             name = name,
@@ -106,7 +118,7 @@ fun parseProductSheetCsv(csv: String, existingItems: List<InventoryItem>): Produ
             purchasePrice = purchasePrice!!,
             sellingPrice = sellingPrice,
             listPrice = listPrice!!,
-            discountPercentage = discount!!,
+            discountPercentage = effectiveDiscount,
             productCode = productCode,
             colorCode = colorCode,
             colorName = value("color_name"),

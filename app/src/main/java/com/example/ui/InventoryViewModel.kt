@@ -428,6 +428,7 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
         purchasePrice: Double,
         listPrice: Double,
         discountPercentage: Double,
+        sellingPrice: Double,
         onComplete: () -> Unit
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -453,16 +454,11 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                 triggerNotification("Enter a name for the selected custom color.", "ERROR")
                 return@launch
             }
-            if (quantity < 0 || threshold < 0 || purchasePrice < 0 || listPrice < 0 || discountPercentage !in 0.0..100.0) {
-                triggerNotification("Quantity, prices, and threshold must be valid non-negative values. Discount must be 0–100%.", "ERROR")
+            if (quantity < 0 || threshold < 0 || purchasePrice < 0 || listPrice < 0 ||
+                !sellingPrice.isFinite() || sellingPrice < 0.0 || sellingPrice > listPrice ||
+                !discountPercentage.isFinite() || discountPercentage !in 0.0..100.0) {
+                triggerNotification("Quantity, prices, and threshold must be valid. Selling price cannot exceed MRP, and discount must be 0–100%.", "ERROR")
                 return@launch
-            }
-
-            // Calculate selling price
-            val sellingPrice = if (discountPercentage > 0.0) {
-                listPrice * (1.0 - discountPercentage / 100.0)
-            } else {
-                listPrice
             }
 
             val itemWithBarcode = normalizedBarcode
